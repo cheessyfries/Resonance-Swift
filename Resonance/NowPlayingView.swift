@@ -1,0 +1,421 @@
+import SwiftUI
+import AVKit
+
+struct NowPlayingView: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var player: PlayerEngine
+    @State private var showEQ = false
+    @State private var isScrubbing = false
+    @State private var scrubValue: Double = 0
+
+    private var track: Track? { model.currentTrack }
+
+    var body: some View {
+        Group {
+            if let track {
+                playerContent(track)
+            } else {
+                emptyState
+            }
+        }
+        .sheet(isPresented: $showEQ) {
+            EqualizerSheet()
+                .environmentObject(model)
+                .presentationDetents([.height(480)])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.ultraThinMaterial)
+        }
+    }
+
+    private var displayedTime: Double {
+        isScrubbing ? scrubValue : player.currentTime
+    }
+
+    private var timeBinding: Binding<Double> {
+        Binding(
+            get: { isScrubbing ? scrubValue : player.currentTime },
+            set: { newValue in
+                isScrubbing = true
+                scrubValue = newValue
+            }
+        )
+    }
+
+    // MARK: Player
+
+    private func playerContent(_ track: Track) -> some View {
+        VStack(spacing: 0) {
+            topBar
+                .padding(.horizontal, 20)
+                .padding(.top, 10)
+
+            Spacer(minLength: 6)
+
+            ArtworkView(artworkName: track.artworkName, cornerRadius: 26, symbolSize: 26)
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 330)
+                .shadow(color: Color.black.opacity(0.6), radius: 26, y: 14)
+                .scaleEffect(player.isPlaying ? 1.0 : 0.95)
+                .animation(.spring(response: 0.45, dampingFraction: 0.8), value: player.isPlaying)
+                .padding(.horizontal, 36)
+
+            Spacer(minLength: 10)
+
+            VStack(spacing: 4) {
+                Text(track.title)
+                    .font(.system(size: 23, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                Text(track.artist)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+                Text(track.album)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.4))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 24)
+
+            progressSection
+                .padding(.horizontal, 24)
+                .padding(.top, 12)
+
+            if let error = player.playbackError {
+                Text(error)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(Color.red.opacity(0.9))
+                    .lineLimit(1)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 4)
+            }
+
+            controlsSection
+                .padding(.top, 10)
+
+            utilityRow(track)
+                .padding(.horizontal, 30)
+                .padding(.top, 12)
+                .padding(.bottom, 8)
+
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var topBar: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text("NOW PLAYING")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(1.4)
+                    .foregroundStyle(.white.opacity(0.5))
+                if let queueAlbum = model.playbackOriginAlbum {
+                    Text("From \(queueAlbum.name)")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.38))
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            AirPlayButton()
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color.white.opacity(player.isAirPlayActive ? 0.2 : 0.07)))
+            Button {
+                showEQ = true
+            } label: {
+                Image(systemName: "slider.vertical.3")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(player.eqEnabled ? Color.white : Color.white.opacity(0.45))
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color.white.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var progressSection: some View {
+        VStack(spacing: 4) {
+            Slider(
+                value: timeBinding,
+                in: 0...max(player.duration, 0.5),
+                onEditingChanged: { editing in
+                    if !editing {
+                        player.seek(to: scrubValue)
+                        isScrubbing = false
+                    }
+                }
+            )
+            .tint(.white)
+            HStack {
+                Text(formatTime(displayedTime))
+                Spacer()
+                Text(formatTime(player.duration))
+            }
+            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.5))
+        }
+    }
+
+    private var controlsSection: some View {
+        HStack(spacing: 20) {
+            Button {
+                model.toggleShuffle()
+            } label: {
+                Image(systemName: "shuffle")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(player.shuffle ? Color.accentColor : Color.white.opacity(0.65))
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                player.prev()
+            } label: {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: 23, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                player.togglePlay()
+            } label: {
+                ZStack {
+                    Circle()
+                        .fill(Color.white)
+                        .frame(width: 68, height: 68)
+                        .shadow(color: Color.white.opacity(0.25), radius: 16, y: 4)
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 26, weight: .bold))
+                        .foregroundStyle(.black)
+                        .offset(x: player.isPlaying ? 0 : 2)
+                }
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                player.next()
+            } label: {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: 23, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                model.showingLyrics = true
+            } label: {
+                Image(systemName: "text.quote")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func utilityRow(_ track: Track) -> some View {
+        let skip = model.prefs.skipIntervalSeconds
+        return HStack(spacing: 12) {
+            Button {
+                player.skipBy(-Double(skip))
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "gobackward")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("−\(skip)s")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                player.skipBy(Double(skip))
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "goforward")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text("+\(skip)s")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(.white.opacity(0.8))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                model.showingLyrics = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: track.lyricsRaw == nil ? "text.badge.plus" : "text.quote")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(track.lyricsRaw == nil ? "Lyrics" : "View Lyrics")
+                        .font(.system(size: 13, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "opticaldisc")
+                .font(.system(size: 44, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.35))
+            Text("Nothing Playing")
+                .font(.system(size: 21, weight: .bold))
+                .foregroundStyle(.white)
+            Text("Pick a song from your library to start listening.")
+                .font(.system(size: 14))
+                .foregroundStyle(.white.opacity(0.55))
+                .multilineTextAlignment(.center)
+            Button {
+                model.activeTab = .library
+            } label: {
+                SecondaryButtonLabel(title: "Open Library", systemImage: "books.vertical")
+            }
+            .buttonStyle(.plain)
+            .padding(.top, 4)
+        }
+        .padding(.horizontal, 32)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Equalizer sheet
+
+struct EqualizerSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var gains: [Double] = Array(repeating: 0, count: 10)
+
+    private let gainRange: ClosedRange<Double> = -12...12
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Equalizer")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(.white)
+                        Text("10-band native audio processing")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.5))
+                    }
+                    Spacer()
+                    Toggle("", isOn: Binding(
+                        get: { model.prefs.eqEnabled },
+                        set: { _ in model.toggleEqEnabled() }
+                    ))
+                    .labelsHidden()
+                    .tint(Color.accentColor)
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(Color.white.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(eqPresets) { preset in
+                            Button {
+                                gains = preset.gains
+                                model.updateEqGains(preset.gains)
+                            } label: {
+                                Text(preset.name)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(model.prefs.eqGains == preset.gains ? Color.black : Color.white.opacity(0.8))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 7)
+                                    .background(
+                                        Capsule().fill(model.prefs.eqGains == preset.gains ? Color.white : Color.white.opacity(0.09))
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .scrollIndicators(.hidden)
+
+                HStack(spacing: 0) {
+                    ForEach(0..<10, id: \.self) { i in
+                        VStack(spacing: 6) {
+                            Text(String(format: "%+.0f", gains.indices.contains(i) ? gains[i] : 0))
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.6))
+                            Slider(
+                                value: Binding(
+                                    get: { gains.indices.contains(i) ? gains[i] : 0 },
+                                    set: { newValue in
+                                        var updated = gains
+                                        while updated.count < 10 { updated.append(0) }
+                                        updated[i] = Preferences.clampEqGain(newValue)
+                                        gains = updated
+                                        model.updateEqGains(updated)
+                                    }
+                                ),
+                                in: gainRange,
+                                step: 0.5
+                            )
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 130, height: 26)
+                            .frame(width: 28, height: 132)
+                            .tint(Color.accentColor)
+                            .disabled(!model.prefs.eqEnabled)
+                            .opacity(model.prefs.eqEnabled ? 1 : 0.4)
+                            Text(eqBandLabels.indices.contains(i) ? eqBandLabels[i] : "")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.white.opacity(0.55))
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                }
+                .padding(.top, 4)
+                .padding(.horizontal, 4)
+
+                HStack(spacing: 10) {
+                    Button {
+                        gains = Array(repeating: 0, count: 10)
+                        model.updateEqGains(gains)
+                    } label: {
+                        SecondaryButtonLabel(title: "Reset", systemImage: "arrow.counterclockwise")
+                    }
+                    .buttonStyle(.plain)
+                    Spacer()
+                    Text("−12 dB  …  +12 dB")
+                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.4))
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 26)
+            .padding(.bottom, 16)
+        }
+        .onAppear {
+            gains = model.prefs.eqGains
+        }
+    }
+}
