@@ -1,0 +1,776 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Centered wrapping layout for karaoke words
+
+struct FlowLayout: Layout {
+    var spacing: CGFloat = 6
+
+    struct Row {
+        var indices: [Int] = []
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func buildRows(subviews: Subviews, maxWidth: CGFloat) -> ([Row], [CGSize]) {
+        var sizes: [CGSize] = []
+        var rows: [Row] = []
+        var current = Row()
+        for (i, v) in subviews.enumerated() {
+            let s = v.sizeThatFits(.unspecified)
+            sizes.append(s)
+            let needed = current.indices.isEmpty ? s.width : current.width + spacing + s.width
+            if !current.indices.isEmpty && needed > maxWidth {
+                rows.append(current)
+                current = Row()
+                current.indices = [i]
+                current.width = s.width
+                current.height = s.height
+            } else {
+                current.indices.append(i)
+                current.width = needed
+                current.height = max(current.height, s.height)
+            }
+        }
+        if !current.indices.isEmpty { rows.append(current) }
+        return (rows, sizes)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? 340
+        let (rows, _) = buildRows(subviews: subviews, maxWidth: maxWidth)
+        let height = rows.reduce(0) { $0 + $1.height } + CGFloat(max(0, rows.count - 1)) * spacing
+        return CGSize(width: proposal.width ?? rows.map { $0.width }.max() ?? 0, height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let (rows, sizes) = buildRows(subviews: subviews, maxWidth: bounds.width)
+        var y = bounds.minY
+        for row in rows {
+            var x = bounds.minX + (bounds.width - row.width) / 2
+            for i in row.indices {
+                let s = sizes[i]
+                subviews[i].place(at: CGPoint(x: x, y: y + (row.height - s.height) / 2), proposal: ProposedViewSize(s))
+                x += s.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+}
+
+private var lyricPickerTypes: [UTType] {
+    var types: [UTType] = [.plainText, .xml, .data]
+    for ext in ["lrc", "ttml"] {
+        if let t = UTType(filenameExtension: ext), !types.contains(t) { types.append(t) }
+    }
+    return types
+}
+
+// MARK: - Lyrics view
+
+struct LyricsView: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var player: PlayerEngine
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var parsed = ParsedLyrics()
+    @State private var activeLineIndex = 0
+    @State private var userScrolledRecently = false
+    @State private var lastUserScrollAt = Date.distantPast
+    @State private var showSearchSheet = false
+    @State private var showEditor = false
+    @State private var editorText = ""
+    @State private var showImportPicker = false
+
+    private var track: Track? { model.currentTrack }
+    private var trackId: String? { track?.id }
+    private var rawLyrics: String? { track?.lyricsRaw }
+    private var syncedLines: [LyricLine] { parsed.syncedLyrics ?? [] }
+    private var lyricTime: Double { player.currentTime - Double(model.lyricsOffsetMs) / 1000.0 }
+    private var parseKey: String {
+        let raw = rawLyrics ?? ""
+        return "\(trackId ?? "none")|\(raw.count)|\(raw.prefix(80))"
+    }
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            VStack(spacing: 0) {
+                header
+                if let track {
+                    content(track)
+                } else {
+                    emptyTrackState
+                }
+            }
+        }
+        .onAppear { OrientationManager.unlockLandscape() }
+        .onDisappear { OrientationManager.lockPortrait() }
+        .task(id: parseKey) { reparse() }
+        .onChange(of: lyricTime) { _, _ in updateActiveLine() }
+        .sheet(isPresented: $showSearchSheet) {
+            if let trackId {
+                LyricsSearchSheet(trackId: trackId)
+                    .environmentObject(model)
+            }
+        }
+        .sheet(isPresented: $showEditor) { editorSheet }
+        .sheet(isPresented: $showImportPicker) { importPicker }
+    }
+
+    // MARK: Header
+
+    private var header: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Button {
+                    dismiss()
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 36, height: 36)
+                        .background(Circle().fill(Color.white.opacity(0.10)))
+                }
+                .buttonStyle(.plain)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(track?.title ?? "Lyrics")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Text(track?.artist ?? " ")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 6)
+
+                headerButton("doc.badge.plus") { showImportPicker = true }
+                headerButton("pencil") { openEditor() }
+                headerButton("magnifyingglass") { showSearchSheet = true }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
+
+            offsetBar
+        }
+    }
+
+    private func headerButton(_ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.system(size: 13.5, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(Color.white.opacity(0.10)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var offsetBar: some View {
+        HStack(spacing: 8) {
+            Text(formatTime(player.currentTime))
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.55))
+            Spacer()
+            offsetChip("−0.1s") { model.changeLyricsOffset(model.lyricsOffsetMs - 100) }
+            Button {
+                model.changeLyricsOffset(0)
+            } label: {
+                Text(formatOffset(model.lyricsOffsetMs))
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(minWidth: 46)
+            }
+            .buttonStyle(.plain)
+            offsetChip("+0.1s") { model.changeLyricsOffset(model.lyricsOffsetMs + 100) }
+            Spacer()
+            Button {
+                player.togglePlay()
+            } label: {
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.black)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(Color.white))
+            }
+            .buttonStyle(.plain)
+            Text(formatTime(player.duration))
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.white.opacity(0.55))
+        }
+        .padding(.horizontal, 18)
+    }
+
+    private func offsetChip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.8))
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(0.09)))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: Content states
+
+    @ViewBuilder
+    private func content(_ track: Track) -> some View {
+        if parsed.syncedLyrics?.isEmpty == false {
+            syncedContent
+        } else if let plain = parsed.lyricsRaw, !plain.isEmpty {
+            plainContent(plain)
+        } else if let raw = track.lyricsRaw, !raw.isEmpty {
+            plainContent(raw)
+        } else {
+            noLyricsState(track)
+        }
+    }
+
+    private var syncedContent: some View {
+        ScrollViewReader { proxy in
+            ZStack(alignment: .bottom) {
+                ScrollView {
+                    LazyVStack(spacing: 24) {
+                        Color.clear.frame(height: 80)
+                        ForEach(Array(syncedLines.enumerated()), id: \.offset) { index, line in
+                            lyricLineView(line, index: index)
+                                .id(index)
+                        }
+                        Color.clear.frame(height: 140)
+                    }
+                    .padding(.horizontal, 24)
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollIndicators(.hidden)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { _ in
+                            userScrolledRecently = true
+                            lastUserScrollAt = Date()
+                        }
+                        .onEnded { _ in
+                            let stamp = Date()
+                            lastUserScrollAt = stamp
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                                if Date().timeIntervalSince(lastUserScrollAt) >= 3.0 && lastUserScrollAt == stamp {
+                                    userScrolledRecently = false
+                                }
+                            }
+                        }
+                )
+                .onChange(of: activeLineIndex) { _, newIndex in
+                    guard !userScrolledRecently else { return }
+                    withAnimation(.easeInOut(duration: 0.5)) {
+                        proxy.scrollTo(newIndex, anchor: .center)
+                    }
+                }
+                .onAppear {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        proxy.scrollTo(activeLineIndex, anchor: .center)
+                    }
+                }
+
+                if userScrolledRecently {
+                    Button {
+                        userScrolledRecently = false
+                        withAnimation(.easeInOut(duration: 0.45)) {
+                            proxy.scrollTo(activeLineIndex, anchor: .center)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.to.line")
+                            Text("Sync to playback")
+                        }
+                        .font(.system(size: 12.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(Color.white))
+                        .shadow(color: Color.black.opacity(0.4), radius: 10, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, 12)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+            }
+            .animation(.easeInOut(duration: 0.2), value: userScrolledRecently)
+        }
+    }
+
+    private func plainContent(_ text: String) -> some View {
+        ScrollView {
+            VStack(spacing: 18) {
+                Color.clear.frame(height: 50)
+                ForEach(Array(splitPlainLines(text).enumerated()), id: \.offset) { _, line in
+                    Text(line)
+                        .font(.system(size: 25, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.86))
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                }
+                Color.clear.frame(height: 80)
+            }
+            .padding(.horizontal, 26)
+            .frame(maxWidth: 760)
+            .frame(maxWidth: .infinity)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func splitPlainLines(_ text: String) -> [String] {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    private func noLyricsState(_ track: Track) -> some View {
+        VStack(spacing: 14) {
+            Spacer()
+            if model.isSearchingLyrics {
+                ProgressView().tint(.white)
+                Text(model.onlineStatusMessage ?? "Searching Paxsenix, BetterLyrics & LRCLIB\u{2026}")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            } else {
+                Image(systemName: "text.quote")
+                    .font(.system(size: 40, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.35))
+                Text("No lyrics for this song")
+                    .font(.system(size: 20, weight: .bold))
+                    .foregroundStyle(.white)
+                Text(model.onlineStatusMessage ?? "Search online for word-synced TTML from Paxsenix and BetterLyrics (LRCLIB fallback), import an .lrc or .ttml file, or paste lyrics manually.")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 26)
+                HStack(spacing: 10) {
+                    Button {
+                        showSearchSheet = true
+                    } label: {
+                        PrimaryButtonLabel(title: "Search Online", systemImage: "magnifyingglass")
+                    }
+                    .buttonStyle(.plain)
+                    Button {
+                        showImportPicker = true
+                    } label: {
+                        SecondaryButtonLabel(title: "Import File", systemImage: "doc.badge.plus")
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.top, 4)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 24)
+        .frame(maxWidth: .infinity)
+    }
+
+    private var emptyTrackState: some View {
+        VStack(spacing: 12) {
+            Spacer()
+            Image(systemName: "text.quote")
+                .font(.system(size: 40, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.35))
+            Text("Nothing Playing")
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(.white)
+            Text("Start a song to see synchronized lyrics here.")
+                .font(.system(size: 13.5))
+                .foregroundStyle(.white.opacity(0.55))
+            Spacer()
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    // MARK: Karaoke lines
+
+    @ViewBuilder
+    private func lyricLineView(_ line: LyricLine, index: Int) -> some View {
+        let isActive = index == activeLineIndex
+        let isPast = index < activeLineIndex
+        let words = (isActive && model.prefs.wordSyncEnabled) ? (line.words ?? []) : []
+
+        if !words.isEmpty {
+            FlowLayout(spacing: 5) {
+                ForEach(Array(words.enumerated()), id: \.offset) { _, word in
+                    wordView(word)
+                }
+            }
+            .font(.system(size: 28, weight: .heavy))
+            .frame(maxWidth: .infinity)
+            .opacity(line.isBackground ? 0.72 : 1.0)
+        } else {
+            Text(line.text.isEmpty ? " " : line.text)
+                .font(.system(size: isActive ? 29 : 26, weight: isActive ? .heavy : .bold))
+                .foregroundStyle(isActive ? Color.white : (isPast ? Color.white.opacity(0.56) : Color.white.opacity(0.30)))
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .opacity(line.isBackground ? 0.72 : 1.0)
+                .scaleEffect(isActive ? 1.0 : 0.96)
+                .animation(.easeOut(duration: 0.22), value: isActive)
+                .padding(.vertical, line.stanzaBreakBefore && !isActive ? 4 : 0)
+        }
+    }
+
+    private func wordView(_ word: LyricWord) -> some View {
+        let t = lyricTime
+        let start = word.startTime
+        let end = max(word.endTime, start + 0.05)
+        let progress = min(1, max(0, (t - start) / max(0.05, end - start)))
+        let started = t >= start
+        return Text(word.text)
+            .foregroundStyle(wordGradient(progress: progress, started: started))
+    }
+
+    private func wordGradient(progress: Double, started: Bool) -> LinearGradient {
+        let lit = Color.white
+        let dim = Color.white.opacity(0.32)
+        if !started || progress >= 1 {
+            let c = started ? lit : dim
+            return LinearGradient(stops: [.init(color: c, location: 0), .init(color: c, location: 1)], startPoint: .leading, endPoint: .trailing)
+        }
+        return LinearGradient(
+            stops: [
+                .init(color: lit, location: 0),
+                .init(color: lit, location: progress),
+                .init(color: dim, location: min(1, progress + 0.03)),
+                .init(color: dim, location: 1)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+
+    // MARK: Timing
+
+    private func reparse() {
+        guard let raw = rawLyrics, !raw.isEmpty else {
+            parsed = ParsedLyrics()
+            activeLineIndex = 0
+            return
+        }
+        let dur: Double? = (player.currentTrackId == trackId && player.duration > 0) ? player.duration : (track?.duration ?? 0)
+        parsed = LyricsParser.detectAndParseLyrics(raw, audioDurationSec: dur)
+        if let synced = parsed.syncedLyrics, !synced.isEmpty {
+            activeLineIndex = lineIndex(for: synced, at: lyricTime)
+        } else {
+            activeLineIndex = 0
+        }
+    }
+
+    private func updateActiveLine() {
+        guard let synced = parsed.syncedLyrics, !synced.isEmpty else { return }
+        let idx = lineIndex(for: synced, at: lyricTime)
+        if idx != activeLineIndex {
+            activeLineIndex = idx
+        }
+    }
+
+    private func lineIndex(for lines: [LyricLine], at time: Double) -> Int {
+        guard !lines.isEmpty else { return 0 }
+        var low = 0
+        var high = lines.count - 1
+        var answer = 0
+        while low <= high {
+            let mid = (low + high) / 2
+            if lines[mid].startTime <= time {
+                answer = mid
+                low = mid + 1
+            } else {
+                high = mid - 1
+            }
+        }
+        return answer
+    }
+
+    // MARK: Editor
+
+    private func openEditor() {
+        editorText = track?.lyricsRaw ?? ""
+        showEditor = true
+    }
+
+    private var editorSheet: some View {
+        ZStack {
+            AppBackground()
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Edit Lyrics")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button("Cancel") {
+                        showEditor = false
+                    }
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.6))
+                    Button("Save") {
+                        saveEditedLyrics()
+                    }
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(Color.accentColor)
+                }
+                Text("Paste TTML, LRC timestamped lines, or plain text. TTML spans with begin/end enable word-by-word sync.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .fixedSize(horizontal: false, vertical: true)
+                TextEditor(text: $editorText)
+                    .font(.system(size: 14, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.white.opacity(0.07))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                    )
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 24)
+            .padding(.bottom, 12)
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func saveEditedLyrics() {
+        guard let id = trackId else { return }
+        let text = editorText
+        let source: LyricsSource
+        if LyricsParser.isTtmlText(text) {
+            source = .ttml
+        } else if LyricsParser.parseLrc(text).count >= 2 {
+            source = .lrc
+        } else {
+            source = .manual
+        }
+        model.saveLyrics(trackId: id, lyricsRaw: text, source: source)
+        showEditor = false
+    }
+
+    // MARK: Import lyrics file
+
+    private var importPicker: some View {
+        DocumentPickerRepresentable(contentTypes: lyricPickerTypes, allowsMultipleSelection: false) { urls in
+            showImportPicker = false
+            guard let url = urls.first, let id = trackId else { return }
+            let didStart = url.startAccessingSecurityScopedResource()
+            defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+            guard let data = try? Data(contentsOf: url) else { return }
+            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) ?? String(data: data, encoding: .isoLatin1) else { return }
+            let clean = text.replacingOccurrences(of: "\u{FEFF}", with: "")
+            let ext = url.pathExtension.lowercased()
+            let source: LyricsSource
+            if ext == "ttml" || LyricsParser.isTtmlText(clean) {
+                source = .ttml
+            } else if LyricsParser.parseLrc(clean).count >= 2 {
+                source = .lrc
+            } else {
+                source = .manual
+            }
+            model.saveLyrics(trackId: id, lyricsRaw: clean, source: source)
+        }
+        .ignoresSafeArea()
+    }
+}
+
+// MARK: - Online lyrics search sheet
+
+struct LyricsSearchSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    let trackId: String
+    @State private var query = ""
+
+    private var track: Track? {
+        model.tracks.first(where: { $0.id == trackId })
+    }
+
+    private var matches: [OnlineCandidate] {
+        model.onlineMatchesByTrack[trackId] ?? []
+    }
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Online Lyrics")
+                            .font(.system(size: 22, weight: .bold))
+                            .foregroundStyle(.white)
+                        if let track {
+                            Text("\(track.title) • \(track.artist)")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.55))
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(Circle().fill(Color.white.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Custom search: title or artist", text: $query)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 14))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                                .fill(Color.white.opacity(0.08))
+                                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                        )
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                        .onSubmit { runSearch() }
+                    Button {
+                        runSearch()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 14, weight: .bold))
+                            .foregroundStyle(.black)
+                            .frame(width: 40, height: 40)
+                            .background(Circle().fill(Color.white))
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                if let status = model.onlineStatusMessage, !status.isEmpty {
+                    HStack(spacing: 8) {
+                        if model.isSearchingLyrics {
+                            ProgressView().tint(.white)
+                        }
+                        Text(status)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.72))
+                            .lineLimit(2)
+                        Spacer(minLength: 0)
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
+                }
+
+                ScrollView {
+                    LazyVStack(spacing: 8) {
+                        if matches.isEmpty && !model.isSearchingLyrics {
+                            Text("Search pulls word-synced TTML from Paxsenix and BetterLyrics, with LRCLIB as fallback. Explicit word-synced TTML results are prioritized.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.white.opacity(0.5))
+                                .multilineTextAlignment(.center)
+                                .padding(.vertical, 28)
+                                .padding(.horizontal, 12)
+                        }
+                        ForEach(matches) { candidate in
+                            candidateRow(candidate)
+                        }
+                    }
+                    .padding(.bottom, 12)
+                }
+                .scrollIndicators(.hidden)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 24)
+            .padding(.bottom, 10)
+        }
+        .onAppear {
+            model.onlineStatusTrackId = trackId
+            if matches.isEmpty, let track {
+                model.searchOnlineLyrics(track: track, customQuery: nil, forceRefresh: false)
+            }
+        }
+    }
+
+    private func runSearch() {
+        guard let track else { return }
+        let custom = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        model.searchOnlineLyrics(track: track, customQuery: custom.isEmpty ? nil : custom, forceRefresh: true)
+    }
+
+    private func candidateRow(_ c: OnlineCandidate) -> some View {
+        let isLoading = model.loadingOnlineFile == c.rawLyricFile
+        let isActive = model.activeOnlineFileByTrack[trackId] == c.rawLyricFile
+        return Button {
+            if let track {
+                model.selectOnlineMatch(track: track, candidate: c)
+            }
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(c.title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text(c.artists.joined(separator: ", "))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        PillBadge(text: c.sourceLabel, color: sourceColor(c.source))
+                        PillBadge(text: c.formatLabel, color: .white)
+                        PillBadge(text: c.matchLabel, color: .white)
+                        if c.isExplicitCandidate {
+                            PillBadge(text: "Explicit", color: .pink)
+                        }
+                    }
+                    if let dur = c.duration {
+                        Text(formatTime(dur))
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                }
+                Spacer(minLength: 4)
+                if isLoading {
+                    ProgressView().tint(.white).padding(.top, 4)
+                } else if isActive {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.top, 2)
+                }
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(isActive ? 0.12 : 0.055))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(isActive ? Color.accentColor.opacity(0.5) : Color.white.opacity(0.07), lineWidth: 1)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func sourceColor(_ source: OnlineSource) -> Color {
+        switch source {
+        case .paxsenix: return .orange
+        case .betterlyrics: return .cyan
+        case .lrclib: return .green
+        }
+    }
+}
