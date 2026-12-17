@@ -40,6 +40,7 @@ struct Track: Codable, Identifiable, Hashable {
     var albumArtist: String?
     var album: String
     var trackNumber: Int?
+    var discNumber: Int?
     var duration: Double
     var format: String
     var bitrateKbps: Int

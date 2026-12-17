@@ -8,6 +8,7 @@ struct AudioFileMetadata {
     var albumArtist: String?
     var album: String?
     var trackNumber: Int?
+    var discNumber: Int?
     var duration: Double = 0
     var lyricsRaw: String?
     var artworkData: Data?
@@ -32,6 +33,7 @@ enum AudioMetadataReader {
                 let ident = (item.identifier?.rawValue ?? "").lowercased()
                 let str: String? = try? await item.load(.stringValue)
                 let data: Data? = try? await item.load(.dataValue)
+                let num: NSNumber? = try? await item.load(.numberValue)
 
                 if key == "title" || ident == "title" || ident == "©nam" || ident.contains("tit2") {
                     if let s = str, !s.isEmpty { meta.title = s }
@@ -51,9 +53,16 @@ enum AudioMetadataReader {
                     }
                 }
 
-                if ident.contains("trk") || ident.contains("trck") || ident.contains("tracknumber") {
-                    let num: NSNumber? = try? await item.load(.numberValue)
-                    if let n = num?.intValue, n > 0 { meta.trackNumber = n }
+                let isDiscItem = ident.contains("disk") || ident.contains("tpos") || ident.contains("partofset")
+                let isTrackItem = !isDiscItem && (ident.contains("trkn") || ident.contains("trck") || ident.contains("tracknumber") || ident.contains("track_number") || ident.contains("track number"))
+                if isTrackItem {
+                    if let n = parseTrackOrDiscNumber(str: str, data: data, num: num, isITunesPair: ident.contains("trkn")) {
+                        meta.trackNumber = n
+                    }
+                } else if isDiscItem {
+                    if let n = parseTrackOrDiscNumber(str: str, data: data, num: num, isITunesPair: ident.contains("disk")) {
+                        meta.discNumber = n
+                    }
                 }
             }
         }
@@ -80,6 +89,34 @@ enum AudioMetadataReader {
         if let s = String(data: data, encoding: .utf8) { return s.trimmingCharacters(in: CharacterSet(charactersIn: "\0")) }
         if let s = String(data: data, encoding: .utf16) { return s.trimmingCharacters(in: CharacterSet(charactersIn: "\0")) }
         if let s = String(data: data, encoding: .isoLatin1) { return s }
+        return nil
+    }
+
+    /// Reads a track or disc number from iTunes binary pairs (trkn / disk), ID3 text ("3/12"), or a numeric value.
+    static func parseTrackOrDiscNumber(str: String?, data: Data?, num: NSNumber?, isITunesPair: Bool) -> Int? {
+        if let d = data, !d.isEmpty {
+            if isITunesPair && d.count >= 4 {
+                let bytes = [UInt8](d)
+                let value = (Int(bytes[2]) << 8) | Int(bytes[3])
+                if value > 0 { return value }
+            }
+            if let text = String(data: d, encoding: .utf8) ?? String(data: d, encoding: .ascii) {
+                let cleaned = text.trimmingCharacters(in: CharacterSet(charactersIn: "\0 "))
+                if let n = parseLeadingInt(cleaned) { return n }
+            }
+        }
+        if let s = str, let n = parseLeadingInt(s) { return n }
+        if let n = num?.intValue, n > 0 { return n }
+        return nil
+    }
+
+    static func parseLeadingInt(_ raw: String) -> Int? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        let firstPart = text.components(separatedBy: "/").first ?? text
+        let digits = firstPart.prefix { $0.isNumber }
+        if let n = Int(digits), n > 0 { return n }
+        if let m = regexGroups(#"(\d{1,4})"#, in: text).first, let n = Int(m[1]), n > 0 { return n }
         return nil
     }
 
@@ -228,15 +265,19 @@ final class LibraryStore {
         let meta = await AudioMetadataReader.read(url: dest, fileName: url.lastPathComponent)
 
         var lyricsRaw: String?
+        var syncedLyrics: [LyricLine]?
         var lyricsSource: LyricsSource?
+        var lyricsOffsetMs: Int?
 
         if let sidecar {
             let parsed = LyricsParser.detectAndParseLyrics(sidecar.text, audioDurationSec: meta.duration > 0 ? meta.duration : nil)
             lyricsRaw = parsed.lyricsRaw
+            syncedLyrics = parsed.syncedLyrics
             lyricsSource = (sidecar.ext == "ttml" || parsed.format == .ttml) ? .ttml : .lrc
         } else if let raw = meta.lyricsRaw {
             let parsed = LyricsParser.detectAndParseLyrics(raw, audioDurationSec: meta.duration > 0 ? meta.duration : nil)
             lyricsRaw = parsed.lyricsRaw
+            syncedLyrics = parsed.syncedLyrics
             lyricsSource = .embedded
         }
 
@@ -248,12 +289,14 @@ final class LibraryStore {
             if let cached = LyricsCache.shared.get(key) {
                 let parsed = LyricsParser.detectAndParseLyrics(cached.lyricsText, audioDurationSec: meta.duration > 0 ? meta.duration : nil)
                 lyricsRaw = parsed.lyricsRaw
+                syncedLyrics = parsed.syncedLyrics
                 switch cached.source {
                 case .lrclib: lyricsSource = parsed.syncedLyrics != nil ? .lrc : .manual
                 default: lyricsSource = .ttml
                 }
             }
         }
+        _ = syncedLyrics
 
         var artworkName: String?
         if let art = meta.artworkData, !art.isEmpty {
@@ -279,6 +322,7 @@ final class LibraryStore {
             albumArtist: meta.albumArtist,
             album: meta.album ?? "Single / Unknown Album",
             trackNumber: meta.trackNumber,
+            discNumber: meta.discNumber,
             duration: meta.duration,
             format: ext.uppercased(),
             bitrateKbps: bitrate,
@@ -288,14 +332,16 @@ final class LibraryStore {
             artworkName: artworkName,
             lyricsRaw: lyricsRaw,
             lyricsSource: lyricsSource,
-            lyricsOffsetMs: nil,
+            lyricsOffsetMs: lyricsOffsetMs,
             appleTrackId: nil,
             isFavorite: false,
-            addedAt: Date().timeIntervalSince1970 * 1000,
+            addedAt: Date().timeIntervalSince1970 * 1000 + Double(newlyAddedOffset()),
             lastPlayedAt: nil,
             playCount: 0
         )
     }
+
+    private func newlyAddedOffset() -> Int { Int.random(in: 0...999) }
 
     func deleteFiles(for track: Track) {
         try? fm.removeItem(at: audioURL(for: track))
