@@ -176,7 +176,7 @@ enum LyricsText {
         if artist.isEmpty { return "" }
         let cleaned = regexReplace(#"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]"#, in: artist, with: " ")
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        let split = cleaned.components(separatedBy: regex: #"\s*(?:,|;|/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\band\b|&)\s*"#)
+        let split = cleaned.components(regex: #"\s*(?:,|;|/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\band\b|&)\s*"#)
         let first = split.first ?? cleaned
         let result = first.trimmingCharacters(in: .whitespacesAndNewlines)
         return result.isEmpty ? cleaned : result
@@ -186,7 +186,7 @@ enum LyricsText {
         var cleaned = artist.trimmingCharacters(in: .whitespacesAndNewlines)
         cleaned = regexReplace(#"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]"#, in: cleaned, with: "")
         cleaned = regexReplace(#"\s+(?:feat\.?|ft\.?|featuring|with)\b.*$"#, in: cleaned, with: "")
-        cleaned = regexReplace(#"[\s,;\/&+\-\u00B7\u2022]+$"#, in: cleaned, with: "")
+        cleaned = regexReplace(#"[\s,;/&+\-\u00B7\u2022]+$"#, in: cleaned, with: "")
         cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
         return cleaned.isEmpty ? artist.trimmingCharacters(in: .whitespacesAndNewlines) : cleaned
     }
@@ -272,7 +272,7 @@ enum LyricsText {
     }
 
     private static func candidateParts(_ artist: String, pattern: String) -> [String] {
-        artist.components(separatedBy: regex: pattern)
+        artist.components(regex: pattern)
             .map { normalizeQuery($0, stripBrackets: true) }
             .filter { !$0.isEmpty }
     }
@@ -287,7 +287,7 @@ enum LyricsText {
 }
 
 extension String {
-    func components(separatedBy regex: String) -> [String] {
+    func components(regex: String) -> [String] {
         guard let re = try? NSRegularExpression(pattern: regex, options: [.caseInsensitive]) else { return [self] }
         let ns = self as NSString
         var result: [String] = []
