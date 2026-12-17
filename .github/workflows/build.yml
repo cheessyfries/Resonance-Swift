@@ -1,0 +1,59 @@
+name: Build Unsigned IPA
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned archive
+        run: |
+          set -o pipefail
+          xcodebuild archive \
+            -project Resonance.xcodeproj \
+            -scheme Resonance \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$PWD/build/Resonance.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            ONLY_ACTIVE_ARCH=NO \
+            | tee build.log
+
+      - name: Package IPA
+        run: |
+          set -euo pipefail
+          APP_PATH="build/Resonance.xcarchive/Products/Applications/Resonance.app"
+          test -d "$APP_PATH"
+          rm -rf Payload Resonance.ipa
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/Resonance.app
+          zip -qry Resonance.ipa Payload
+          ls -lh Resonance.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Resonance-IPA
+          path: Resonance.ipa
+          if-no-files-found: error
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore
