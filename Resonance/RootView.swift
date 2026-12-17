@@ -63,7 +63,7 @@ struct FloatingTabBar: View {
             ForEach(Tab.allCases) { tab in
                 let selected = model.activeTab == tab
                 Button {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
                         model.activeTab = tab
                     }
                 } label: {
@@ -80,8 +80,8 @@ struct FloatingTabBar: View {
                     .background {
                         if selected {
                             Capsule()
-                                .fill(Color.white.opacity(0.14))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.2), lineWidth: 0.8))
+                                .fill(Color.white.opacity(0.16))
+                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8))
                                 .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
                         }
                     }
@@ -91,9 +91,33 @@ struct FloatingTabBar: View {
             }
         }
         .padding(6)
-        .background(GlassBackground(cornerRadius: 34))
+        .modifier(LiquidGlassPill())
         .padding(.horizontal, 24)
-        .shadow(color: Color.black.opacity(0.45), radius: 18, y: 8)
+        .shadow(color: Color.black.opacity(0.35), radius: 18, y: 8)
+    }
+}
+
+/// Floating iOS 26 Liquid Glass pill with a translucent material fallback and specular border.
+struct LiquidGlassPill: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule().strokeBorder(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+                )
+        }
     }
 }
 

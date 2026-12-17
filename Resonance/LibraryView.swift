@@ -9,8 +9,20 @@ func buildAlbumGroups(_ tracks: [Track]) -> [AlbumGroup] {
     }
     return groups.map { key, list -> AlbumGroup in
         let sorted = list.sorted { a, b in
-            if let na = a.trackNumber, let nb = b.trackNumber, na != nb { return na < nb }
-            return a.addedAt < b.addedAt
+            let da = a.discNumber ?? 1
+            let db = b.discNumber ?? 1
+            if da != db { return da < db }
+            switch (a.trackNumber, b.trackNumber) {
+            case let (x?, y?):
+                if x != y { return x < y }
+            case (_?, nil):
+                return true
+            case (nil, _?):
+                return false
+            default:
+                break
+            }
+            return a.title.localizedCaseInsensitiveCompare(b.title) == .orderedAscending
         }
         let first = sorted[0]
         let art = sorted.first(where: { $0.artworkName != nil })?.artworkName
@@ -235,8 +247,8 @@ struct LibraryView: View {
     private var albumRack: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle(title: "Albums", subtitle: "Swipe the rack")
-            ScrollView(.horizontal) {
-                HStack(alignment: .top, spacing: 18) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(albums) { album in
                         Button {
                             selectedAlbum = album
@@ -244,16 +256,16 @@ struct LibraryView: View {
                             AlbumCard(album: album)
                         }
                         .buttonStyle(.plain)
+                        .id(album.key)
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 20)
                 .padding(.vertical, 10)
             }
-            .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $rackPosition, anchor: .center)
-            .contentMargins(.horizontal, 16, for: .scrollContent)
+            .padding(.horizontal, -20)
         }
     }
 
