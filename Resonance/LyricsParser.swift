@@ -55,7 +55,7 @@ struct ParsedLyrics {
     var format: LyricsFormat?
 }
 
-private final class TTMLNode {
+final class TTMLNode {
     let name: String
     var attrs: [String: String]
     var children: [TTMLChild] = []
@@ -77,12 +77,12 @@ private final class TTMLNode {
     }
 }
 
-private enum TTMLChild {
+enum TTMLChild {
     case text(String)
     case node(TTMLNode)
 }
 
-private final class TTMLXMLDelegate: NSObject, XMLParserDelegate {
+final class TTMLXMLDelegate: NSObject, XMLParserDelegate {
     let root = TTMLNode(name: "document", attrs: [:], parent: nil)
     private var stack: [TTMLNode] = []
     var failed = false
