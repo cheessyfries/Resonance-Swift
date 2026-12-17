@@ -17,7 +17,7 @@ jobs:
 
       - name: Build unsigned archive
         run: |
-          set -o pipefail
+          set +e
           xcodebuild archive \
             -project Resonance.xcodeproj \
             -scheme Resonance \
@@ -30,7 +30,15 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             DEVELOPMENT_TEAM="" \
             ONLY_ACTIVE_ARCH=NO \
-            | tee build.log
+            > build.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            echo "===== BUILD ERRORS ====="
+            grep -E "error:|fatal error|BUILD FAILED|The following build commands failed" build.log | sed 's|/Users/runner/work/Resonance-Swift/Resonance-Swift/||g' | sort -u | head -n 60
+            echo "===== END BUILD ERRORS ====="
+            exit $status
+          fi
+          echo "Archive succeeded"
 
       - name: Package IPA
         run: |
