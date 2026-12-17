@@ -159,8 +159,6 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         cc.seekForwardCommand.isEnabled = false
         cc.seekBackwardCommand.isEnabled = false
-        cc.repeatCommand.isEnabled = false
-        cc.shuffleCommand.isEnabled = false
     }
 
     private func updateNowPlaying() {
@@ -516,7 +514,7 @@ final class PlayerEngine: NSObject, ObservableObject {
                 duration = s
             }
         }
-        currentTime = max(0, min(t, duration > 0 ? max(duration, t) : t))
+        currentTime = Swift.max(0, min(t, duration > 0 ? Swift.max(duration, t) : t))
 
         if abs(currentTime - lastNowPlayingUpdate) >= 1.0 && isPlaying {
             updateNowPlayingProgress(currentTime)
@@ -618,7 +616,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         let newIdx = 1 - oldIdx
         let oldPlayer = decks[oldIdx]
         let newPlayer = decks[newIdx]
-        let fade = max(0.3, crossfadeSeconds)
+        let fade = Swift.max(0.3, crossfadeSeconds)
         newPlayer.volume = 0
         newPlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
         newPlayer.play()
@@ -646,7 +644,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         let oldPlayer = decks[oldIdx]
         let newPlayer = decks[newIdx]
         newPlayer.volume = 1
-        if !newPlayer.isPlaying { newPlayer.play() }
+        if newPlayer.timeControlStatus != .playing { newPlayer.play() }
         oldPlayer.pause()
         oldPlayer.volume = 1
         oldPlayer.replaceCurrentItem(with: nil)
