@@ -398,38 +398,47 @@ struct LyricsView: View {
     private func lyricLineView(_ line: LyricLine, index: Int) -> some View {
         let isActive = index == activeLineIndex
         let isPast = index < activeLineIndex
-        let words = (isActive && model.prefs.wordSyncEnabled) ? (line.words ?? []) : []
+        let words = line.words ?? []
+        let lineFont = Font.system(size: 27, weight: .bold)
 
+        // Same font and line height for active and inactive lines, so only GPU transforms change.
         if !words.isEmpty {
             FlowLayout(spacing: 5) {
                 ForEach(Array(words.enumerated()), id: \.offset) { _, word in
-                    wordView(word)
+                    wordView(word, isActiveLine: isActive, isPastLine: isPast)
                 }
             }
-            .font(.system(size: 28, weight: .heavy))
+            .font(lineFont)
             .frame(maxWidth: .infinity)
             .opacity(line.isBackground ? 0.72 : 1.0)
+            .scaleEffect(isActive ? 1.04 : 0.96, anchor: .center)
+            .animation(.easeOut(duration: 0.22), value: isActive)
         } else {
             Text(line.text.isEmpty ? " " : line.text)
-                .font(.system(size: isActive ? 29 : 26, weight: isActive ? .heavy : .bold))
+                .font(lineFont)
                 .foregroundStyle(isActive ? Color.white : (isPast ? Color.white.opacity(0.56) : Color.white.opacity(0.30)))
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity)
                 .opacity(line.isBackground ? 0.72 : 1.0)
-                .scaleEffect(isActive ? 1.0 : 0.96)
+                .scaleEffect(isActive ? 1.04 : 0.96, anchor: .center)
                 .animation(.easeOut(duration: 0.22), value: isActive)
-                .padding(.vertical, line.stanzaBreakBefore && !isActive ? 4 : 0)
         }
     }
 
-    private func wordView(_ word: LyricWord) -> some View {
-        let t = lyricTime
-        let start = word.startTime
-        let end = max(word.endTime, start + 0.05)
-        let progress = min(1, max(0, (t - start) / max(0.05, end - start)))
-        let started = t >= start
-        return Text(word.text)
-            .foregroundStyle(wordGradient(progress: progress, started: started))
+    @ViewBuilder
+    private func wordView(_ word: LyricWord, isActiveLine: Bool, isPastLine: Bool) -> some View {
+        if isActiveLine && model.prefs.wordSyncEnabled {
+            let t = lyricTime
+            let start = word.startTime
+            let floorEnd = start + 0.05
+            let end = Swift.max(word.endTime ?? floorEnd, floorEnd)
+            let progress = min(1, max(0, (t - start) / max(0.05, end - start)))
+            Text(word.text)
+                .foregroundStyle(wordGradient(progress: progress, started: t >= start))
+        } else {
+            Text(word.text)
+                .foregroundStyle(isActiveLine ? Color.white : (isPastLine ? Color.white.opacity(0.56) : Color.white.opacity(0.30)))
+        }
     }
 
     private func wordGradient(progress: Double, started: Bool) -> LinearGradient {
