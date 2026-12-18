@@ -114,12 +114,20 @@ struct LibraryView: View {
             }
             .ignoresSafeArea()
         }
-        .sheet(isPresented: $showFolderPicker) {
-            FolderPickerRepresentable { urls in
-                showFolderPicker = false
-                model.importPickedURLs(urls)
+        .fileImporter(
+            isPresented: $showFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: true
+        ) { result in
+            switch result {
+            case .success(let urls):
+                model.importFolderURLs(urls)
+            case .failure(let error):
+                let ns = error as NSError
+                if ns.code != NSUserCancelledError && !(error is CancellationError) {
+                    model.reportImportError("Could not open the selected folder.")
+                }
             }
-            .ignoresSafeArea()
         }
         .sheet(item: $selectedAlbum) { album in
             AlbumDetailView(albumKey: album.key)
