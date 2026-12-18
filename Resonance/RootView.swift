@@ -6,20 +6,16 @@ struct RootView: View {
     @EnvironmentObject private var player: PlayerEngine
     @Namespace private var playerNamespace
 
+    private var showsMiniPlayer: Bool {
+        player.currentTrackId != nil && model.currentTrack != nil
+    }
+
     var body: some View {
         ZStack {
             AppBackground()
-
-            tabContent
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .bottom) {
-                    BottomBar(playerNamespace: playerNamespace)
-                        .environmentObject(model)
-                        .environmentObject(player)
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 8)
-                }
+            nativeTabView
         }
+        .tint(.white)
         .overlay(alignment: .top) {
             if let target = model.targetToastMessage {
                 Text(target)
@@ -55,6 +51,64 @@ struct RootView: View {
     }
 
     @ViewBuilder
+    private var nativeTabView: some View {
+        if #available(iOS 26.1, *) {
+            tabs
+                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabViewBottomAccessory(isEnabled: showsMiniPlayer) {
+                    MiniPlayerPill(playerNamespace: playerNamespace)
+                }
+        } else if #available(iOS 26.0, *) {
+            tabs
+                .tabBarMinimizeBehavior(.onScrollDown)
+                .tabViewBottomAccessory {
+                    if showsMiniPlayer {
+                        MiniPlayerPill(playerNamespace: playerNamespace)
+                    }
+                }
+        } else {
+            tabs
+        }
+    }
+
+    private var tabs: some View {
+        TabView(selection: $model.activeTab) {
+            SwiftUI.Tab("Library", systemImage: Tab.library.iconName, value: Tab.library) {
+                tabContent { LibraryView() }
+            }
+            SwiftUI.Tab("Favorites", systemImage: Tab.favorites.iconName, value: Tab.favorites) {
+                tabContent { FavoritesView() }
+            }
+            SwiftUI.Tab("Settings", systemImage: Tab.settings.iconName, value: Tab.settings) {
+                tabContent { SettingsView() }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func tabContent<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { AppBackground() }
+        } else {
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background { AppBackground() }
+                .safeAreaInset(edge: .bottom, spacing: 8) {
+                    if showsMiniPlayer {
+                        MiniPlayerPill(playerNamespace: playerNamespace)
+                            .padding(.horizontal, 12)
+                            .background(.regularMaterial, in: Capsule())
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                            .shadow(color: Color.black.opacity(0.3), radius: 16, y: 8)
+                            .padding(.horizontal, 16)
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
     private var nowPlayingCover: some View {
         if #available(iOS 18.0, *) {
             NowPlayingView()
@@ -67,180 +121,13 @@ struct RootView: View {
                 .environmentObject(player)
         }
     }
-
-    /// Keeps every tab alive so scroll position and local state survive tab switches.
-    private var tabContent: some View {
-        ZStack {
-            LibraryView()
-                .opacity(model.activeTab == .library ? 1 : 0)
-                .allowsHitTesting(model.activeTab == .library)
-                .accessibilityHidden(model.activeTab != .library)
-            FavoritesView()
-                .opacity(model.activeTab == .favorites ? 1 : 0)
-                .allowsHitTesting(model.activeTab == .favorites)
-                .accessibilityHidden(model.activeTab != .favorites)
-            SettingsView()
-                .opacity(model.activeTab == .settings ? 1 : 0)
-                .allowsHitTesting(model.activeTab == .settings)
-                .accessibilityHidden(model.activeTab != .settings)
-        }
-    }
 }
 
-// MARK: - Floating bottom bar
-
-/// Floating Liquid Glass bottom bar. It stacks the mini-player above the 3-tab bar when
-/// expanded, and morphs into a 52pt circle plus a compact pill in one row when minimized.
-struct BottomBar: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var player: PlayerEngine
-    let playerNamespace: Namespace.ID
-    @Namespace private var barNamespace
-    @Namespace private var tabNamespace
-
-    private let tabBarHeight: CGFloat = 62
-    private let compactHeight: CGFloat = 52
-    private let spacing: CGFloat = 10
-
-    private var showsMiniPlayer: Bool {
-        player.currentTrackId != nil && model.currentTrack != nil
-    }
-
-    private var minimized: Bool { model.bottomBarMinimized }
-
-    private var expandedHeight: CGFloat {
-        showsMiniPlayer ? 56 + spacing + tabBarHeight : tabBarHeight
-    }
-
-    private var barHeight: CGFloat {
-        minimized ? compactHeight : expandedHeight
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .bottomLeading) {
-                if minimized {
-                    minimizedTabButton
-                        .frame(width: compactHeight, height: compactHeight)
-                        .matchedGeometryEffect(id: "bottomTabBar", in: barNamespace)
-                        .transition(.opacity)
-                } else {
-                    expandedTabBar
-                        .frame(width: geo.size.width, height: tabBarHeight)
-                        .matchedGeometryEffect(id: "bottomTabBar", in: barNamespace)
-                        .transition(.opacity)
-                }
-
-                if showsMiniPlayer {
-                    MiniPlayerPill(
-                        compact: minimized,
-                        playerNamespace: playerNamespace
-                    )
-                    .frame(
-                        width: max(0, geo.size.width - (minimized ? compactHeight + spacing : 0)),
-                        height: minimized ? compactHeight : 56
-                    )
-                    .offset(
-                        x: minimized ? compactHeight + spacing : 0,
-                        y: minimized ? 0 : -(tabBarHeight + spacing)
-                    )
-                }
-            }
-            .frame(width: geo.size.width, height: geo.size.height, alignment: .bottomLeading)
-        }
-        .frame(height: barHeight)
-        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: minimized)
-        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: showsMiniPlayer)
-    }
-
-    private var expandedTabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(Tab.allCases) { tab in
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                        model.selectTab(tab)
-                    }
-                } label: {
-                    VStack(spacing: 4) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: 17, weight: .semibold))
-                        Text(tab.label)
-                            .font(.system(size: 10.5, weight: .semibold))
-                    }
-                    .foregroundStyle(model.activeTab == tab ? Color.white : Color.white.opacity(0.55))
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background {
-                        if model.activeTab == tab {
-                            TabSelectionIndicator()
-                                .matchedGeometryEffect(id: "activeTabIndicator", in: tabNamespace)
-                        }
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(tab.label)
-            }
-        }
-        .padding(4)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .modifier(LiquidGlassPill())
-        .shadow(color: Color.black.opacity(0.28), radius: 18, y: 8)
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: model.activeTab)
-    }
-
-    private var minimizedTabButton: some View {
-        Button {
-            model.expandBottomBar()
-        } label: {
-            Image(systemName: model.activeTab.iconName)
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(.white)
-                .frame(width: compactHeight, height: compactHeight)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .modifier(LiquidGlassPill())
-        .shadow(color: Color.black.opacity(0.28), radius: 18, y: 8)
-        .accessibilityLabel("\(model.activeTab.label) tab. Expand tab bar")
-    }
-}
-
-/// Elevated Liquid Glass capsule that sits behind the selected tab item.
-private struct TabSelectionIndicator: View {
-    var body: some View {
-        Group {
-            if #available(iOS 26.0, *) {
-                Color.clear
-                    .glassEffect(.regular, in: Capsule())
-                    .overlay(Capsule().fill(Color.white.opacity(0.08)))
-                    .overlay(rimHighlight)
-            } else {
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(Color.white.opacity(0.10)))
-                    .overlay(rimHighlight)
-            }
-        }
-    }
-
-    private var rimHighlight: some View {
-        Capsule().strokeBorder(
-            LinearGradient(
-                colors: [Color.white.opacity(0.25), Color.white.opacity(0.08), Color.white.opacity(0.02)],
-                startPoint: .top,
-                endPoint: .bottom
-            ),
-            lineWidth: 1
-        )
-    }
-}
-
-/// Floating mini-player pill. Works in the expanded stacked layout and in the compact
-/// bottom-row layout. The content buttons never open Now Playing.
+/// Content row shown inside the native bottom accessory pill on iOS 26,
+/// and inside a simple material pill fallback on older iOS versions.
 struct MiniPlayerPill: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
-    var compact: Bool = false
     let playerNamespace: Namespace.ID
 
     var body: some View {
@@ -250,24 +137,22 @@ struct MiniPlayerPill: View {
                     model.openNowPlaying()
                 } label: {
                     HStack(spacing: 10) {
-                        MiniPlayerArtwork(artworkName: track.artworkName, size: compact ? 36 : 40)
+                        MiniPlayerArtwork(artworkName: track.artworkName, size: 40)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(track.title)
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(.white)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
-                            if !compact {
-                                Text(track.artist)
-                                    .font(.system(size: 12, weight: .medium))
-                                    .foregroundStyle(.white.opacity(0.62))
-                                    .lineLimit(1)
-                            }
+                            Text(track.artist)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.62))
+                                .lineLimit(1)
                         }
                         Spacer(minLength: 4)
                     }
-                    .padding(.leading, 8)
-                    .frame(maxHeight: .infinity)
+                    .padding(.leading, 6)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -285,26 +170,22 @@ struct MiniPlayerPill: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
 
-                if !compact {
-                    Button {
-                        player.next()
-                    } label: {
-                        Image(systemName: "forward.end.fill")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 40, height: 40)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Next track")
+                Button {
+                    player.next()
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 40, height: 40)
+                        .contentShape(Rectangle())
                 }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Next track")
             }
             .padding(.trailing, 8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .modifier(LiquidGlassPill())
-            .shadow(color: Color.black.opacity(0.28), radius: 18, y: 8)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
             .matchedTransitionSource(id: "nowPlayingCard", in: playerNamespace)
-            .animation(.spring(response: 0.38, dampingFraction: 0.82), value: compact)
         }
     }
 }
@@ -344,39 +225,6 @@ struct MiniPlayerArtwork: View {
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .fixedSize()
-    }
-}
-
-/// Liquid Glass pill for iOS 26 with a material fallback for older iOS versions.
-struct LiquidGlassPill: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content
-                .glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            content
-                .background(.ultraThinMaterial, in: Capsule())
-                .overlay(
-                    Capsule().fill(
-                        LinearGradient(
-                            colors: [.white.opacity(0.26), .white.opacity(0.05), .clear],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.55), .white.opacity(0.12), .white.opacity(0.3)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-                )
-        }
     }
 }
 
