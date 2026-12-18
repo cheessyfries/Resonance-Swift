@@ -228,6 +228,8 @@ struct NowPlayingView: View {
                         .font(.system(size: 14, weight: .semibold))
                     Text("−\(skip)s")
                         .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(.white.opacity(0.8))
                 .frame(maxWidth: .infinity)
@@ -244,6 +246,8 @@ struct NowPlayingView: View {
                         .font(.system(size: 14, weight: .semibold))
                     Text("+\(skip)s")
                         .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(.white.opacity(0.8))
                 .frame(maxWidth: .infinity)
@@ -260,6 +264,8 @@ struct NowPlayingView: View {
                         .font(.system(size: 13, weight: .semibold))
                     Text(track.lyricsRaw == nil ? "Lyrics" : "View Lyrics")
                         .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity)
