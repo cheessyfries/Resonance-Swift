@@ -148,7 +148,12 @@ struct SettingsView: View {
             .padding(.top, 14)
         }
         .scrollIndicators(.hidden)
-        .contentMargins(.bottom, 24, for: .scrollContent)
+        .contentMargins(.bottom, 160, for: .scrollContent)
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentOffset.y
+        } action: { oldValue, newValue in
+            model.handleBottomBarScroll(previousOffset: oldValue, currentOffset: newValue)
+        }
         .safeAreaPadding(.top, 8)
         .confirmationDialog("Clear the entire library?", isPresented: $showClearConfirm, titleVisibility: .visible) {
             Button("Clear Library", role: .destructive) {
