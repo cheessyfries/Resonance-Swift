@@ -204,7 +204,7 @@ struct DocumentPickerRepresentable: UIViewControllerRepresentable {
 }
 
 struct FolderPickerRepresentable: UIViewControllerRepresentable {
-    var onPicked: ([URL]) -> Void
+    var onPicked: (URL?) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(onPicked: onPicked)
@@ -212,7 +212,7 @@ struct FolderPickerRepresentable: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder], asCopy: false)
-        picker.allowsMultipleSelection = true
+        picker.allowsMultipleSelection = false
         picker.delegate = context.coordinator
         picker.modalPresentationStyle = .fullScreen
         return picker
@@ -221,18 +221,19 @@ struct FolderPickerRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
 
     final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPicked: ([URL]) -> Void
+        let onPicked: (URL?) -> Void
 
-        init(onPicked: @escaping ([URL]) -> Void) {
+        init(onPicked: @escaping (URL?) -> Void) {
             self.onPicked = onPicked
         }
 
-        func documentPicker(_ controller: UIViewController, didPickDocumentsAt urls: [URL]) {
-            onPicked(urls)
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            NSLog("[FolderPicker] didPickDocumentsAt %d urls", urls.count)
+            onPicked(urls.first)
         }
 
-        func documentPickerWasCancelled(_ controller: UIViewController) {
-            onPicked([])
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPicked(nil)
         }
     }
 }
