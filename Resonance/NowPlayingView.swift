@@ -10,13 +10,22 @@ struct NowPlayingView: View {
     private var track: Track? { model.currentTrack }
 
     var body: some View {
-        Group {
-            if let track {
-                playerContent(track)
-            } else {
-                emptyState
+        ZStack {
+            AppBackground()
+                .ignoresSafeArea()
+
+            Group {
+                if let track {
+                    playerContent(track)
+                } else {
+                    emptyState
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.ignoresSafeArea())
+        .simultaneousGesture(leadingEdgeSwipeGesture)
         .sheet(isPresented: $showEQ) {
             EqualizerSheet()
                 .environmentObject(model)
@@ -24,6 +33,19 @@ struct NowPlayingView: View {
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.ultraThinMaterial)
         }
+    }
+
+    /// Non-blocking fallback for a swipe from the left edge (to the right).
+    /// The system fullScreenCover keeps its own pull-down zoom dismissal.
+    private var leadingEdgeSwipeGesture: some Gesture {
+        DragGesture(minimumDistance: 30, coordinateSpace: .global)
+            .onEnded { value in
+                let t = value.translation
+                guard value.startLocation.x < 28,
+                      t.width > 80,
+                      t.width > abs(t.height) * 1.3 else { return }
+                model.closeNowPlaying()
+            }
     }
 
     private func metadataLabel(for track: Track) -> String {
@@ -103,6 +125,7 @@ struct NowPlayingView: View {
 
             Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var topBar: some View {
