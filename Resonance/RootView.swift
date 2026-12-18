@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
@@ -68,16 +69,16 @@ struct RootView: View {
 
     private var tabs: some View {
         TabView(selection: $model.activeTab) {
-            SwiftUI.Tab("Library", systemImage: Tab.library.iconName, value: .library) {
+            SwiftUI.Tab("Library", systemImage: Tab.library.iconName, value: Tab.library) {
                 tabContent { LibraryView() }
             }
-            SwiftUI.Tab("Favorites", systemImage: Tab.favorites.iconName, value: .favorites) {
+            SwiftUI.Tab("Favorites", systemImage: Tab.favorites.iconName, value: Tab.favorites) {
                 tabContent { FavoritesView() }
             }
-            SwiftUI.Tab("Playing", systemImage: Tab.playing.iconName, value: .playing) {
+            SwiftUI.Tab("Playing", systemImage: Tab.playing.iconName, value: Tab.playing) {
                 tabContent { NowPlayingView() }
             }
-            SwiftUI.Tab("Settings", systemImage: Tab.settings.iconName, value: .settings) {
+            SwiftUI.Tab("Settings", systemImage: Tab.settings.iconName, value: Tab.settings) {
                 tabContent { SettingsView() }
             }
         }
@@ -110,13 +111,12 @@ struct MiniPlayerPill: View {
 
     var body: some View {
         if let track = model.currentTrack {
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
                 Button {
                     model.activeTab = .playing
                 } label: {
                     HStack(spacing: 10) {
-                        ArtworkView(artworkName: track.artworkName, cornerRadius: 10, symbolSize: 36)
-                            .frame(width: 40, height: 40)
+                        MiniPlayerArtwork(artworkName: track.artworkName)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(track.title)
                                 .font(.system(size: 14, weight: .semibold))
@@ -129,8 +129,8 @@ struct MiniPlayerPill: View {
                         }
                         Spacer(minLength: 4)
                     }
-                    .padding(.leading, 6)
-                    .padding(.vertical, 4)
+                    .padding(.leading, 8)
+                    .frame(height: 56)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -141,7 +141,7 @@ struct MiniPlayerPill: View {
                     Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 40, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -152,13 +152,51 @@ struct MiniPlayerPill: View {
                     Image(systemName: "forward.end.fill")
                         .font(.system(size: 15, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
+                        .frame(width: 40, height: 40)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
-            .padding(.trailing, 4)
+            .padding(.trailing, 8)
+            .frame(height: 56)
         }
+    }
+}
+
+/// Square mini-player artwork that never stretches or compresses inside the pill.
+struct MiniPlayerArtwork: View {
+    let artworkName: String?
+
+    private var image: UIImage? {
+        LibraryStore.shared.artworkImage(named: artworkName)
+    }
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(uiImage: image)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+            } else {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.23, green: 0.25, blue: 0.34),
+                        Color(red: 0.10, green: 0.11, blue: 0.16)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                .overlay(
+                    Image(systemName: "music.note")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.5))
+                )
+            }
+        }
+        .frame(width: 40, height: 40)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .fixedSize()
     }
 }
 
