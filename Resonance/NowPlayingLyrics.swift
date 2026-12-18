@@ -6,18 +6,13 @@ import UniformTypeIdentifiers
 enum LyricsImportContent {
     /// Lyric file types only: .xml, .txt, .ttml and .lrc. Never folders or generic items.
     static var types: [UTType] {
-        var result: [UTType] = [.xml, .plainText, .text]
-        func add(_ type: UTType?) {
-            guard let type, !result.contains(type) else { return }
-            result.append(type)
-        }
-        // Known lookup first, then a dynamic type that conforms to the base text type.
-        // Adding both conformance variants lets Files resolve unknown .ttml/.lrc files.
-        add(UTType(filenameExtension: "ttml") ?? UTType(filenameExtension: "ttml", conformingTo: .xml) ?? .xml)
-        add(UTType(filenameExtension: "ttml", conformingTo: .xml))
-        add(UTType(filenameExtension: "lrc") ?? UTType(filenameExtension: "lrc", conformingTo: .plainText) ?? .plainText)
-        add(UTType(filenameExtension: "lrc", conformingTo: .plainText))
-        return result
+        [
+            .xml,
+            .plainText,
+            .text,
+            UTType(filenameExtension: "ttml") ?? .xml,
+            UTType(filenameExtension: "lrc") ?? .plainText
+        ]
     }
 
     static func decodeText(_ data: Data) -> String? {
@@ -52,6 +47,7 @@ struct NowPlayingLyricsArea: View {
     @State private var clock = LyricClock()
     @State private var showEditor = false
     @State private var showLyricsImporter = false
+    @State private var showLyricsSearch = false
     @State private var editorText = ""
     @State private var importError: String?
 
@@ -107,12 +103,22 @@ struct NowPlayingLyricsArea: View {
                 onCancel: { showEditor = false }
             )
         }
-        .fileImporter(
-            isPresented: $showLyricsImporter,
-            allowedContentTypes: LyricsImportContent.types,
-            allowsMultipleSelection: false
-        ) { result in
-            handleImportResult(result)
+        .sheet(isPresented: $showLyricsImporter) {
+            LyricsFilePickerRepresentable(contentTypes: LyricsImportContent.types) { url in
+                showLyricsImporter = false
+                if let url {
+                    importLyricsFile(at: url)
+                }
+            }
+            .ignoresSafeArea()
+        }
+        .sheet(isPresented: $showLyricsSearch) {
+            NowPlayingLyricsSearchSheet(track: track) {
+                clock.reset(to: player.currentTime)
+                DispatchQueue.main.async { reparse() }
+            }
+            .environmentObject(model)
+            .environmentObject(player)
         }
         .onAppear {
             clock.reset(to: player.currentTime)
@@ -136,6 +142,11 @@ struct NowPlayingLyricsArea: View {
     /// Top-right menu shown while lyrics are visible, so they can be replaced or edited anytime.
     private var lyricsMenu: some View {
         Menu {
+            Button {
+                openLyricsSearch()
+            } label: {
+                Label("Search Lyrics", systemImage: "magnifyingglass")
+            }
             Button {
                 presentImporter()
             } label: {
@@ -197,6 +208,12 @@ struct NowPlayingLyricsArea: View {
                     presentImporter()
                 } label: {
                     PrimaryButtonLabel(title: "Import Lyrics File", systemImage: "doc.badge.plus")
+                }
+                .buttonStyle(.plain)
+                Button {
+                    openLyricsSearch()
+                } label: {
+                    SecondaryButtonLabel(title: "Search Lyrics", systemImage: "magnifyingglass")
                 }
                 .buttonStyle(.plain)
                 Button {
@@ -263,16 +280,9 @@ struct NowPlayingLyricsArea: View {
         showLyricsImporter = true
     }
 
-    private func handleImportResult(_ result: Result<[URL], Error>) {
-        switch result {
-        case .failure(let error):
-            if (error as NSError).code != NSUserCancelledError {
-                importError = "Could not open the file picker: \(error.localizedDescription)"
-            }
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            importLyricsFile(at: url)
-        }
+    private func openLyricsSearch() {
+        importError = nil
+        showLyricsSearch = true
     }
 
     private func importLyricsFile(at url: URL) {
@@ -290,8 +300,16 @@ struct NowPlayingLyricsArea: View {
                 importError = "\(url.lastPathComponent) has no lyrics text."
                 return
             }
+            let parseDuration: Double? = (player.currentTrackId == track.id && player.duration > 0)
+                ? player.duration
+                : (track.duration > 0 ? track.duration : nil)
+            let parsedResult = LyricsParser.detectAndParseLyrics(clean, audioDurationSec: parseDuration)
+            guard let raw = parsedResult.lyricsRaw, !raw.isEmpty else {
+                importError = "Could not parse lyrics from \(url.lastPathComponent)."
+                return
+            }
             let source = LyricsImportContent.source(for: clean, fileExtension: url.pathExtension)
-            model.saveLyrics(trackId: track.id, lyricsRaw: clean, source: source)
+            model.saveLyrics(trackId: track.id, lyricsRaw: raw, source: source)
             importError = nil
             clock.reset(to: player.currentTime)
             reparse()
@@ -317,6 +335,382 @@ struct NowPlayingLyricsArea: View {
             ? player.duration
             : (track.duration > 0 ? track.duration : nil)
         parsed = LyricsParser.detectAndParseLyrics(raw, audioDurationSec: dur)
+    }
+}
+
+// MARK: - Dedicated lyrics file picker
+
+/// File-mode document picker for lyric files only. It never allows folders or generic items.
+private struct LyricsFilePickerRepresentable: UIViewControllerRepresentable {
+    var contentTypes: [UTType]
+    var onPicked: (URL?) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPicked: onPicked)
+    }
+
+    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
+        picker.allowsMultipleSelection = false
+        picker.delegate = context.coordinator
+        picker.modalPresentationStyle = .fullScreen
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+        let onPicked: (URL?) -> Void
+
+        init(onPicked: @escaping (URL?) -> Void) {
+            self.onPicked = onPicked
+        }
+
+        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+            onPicked(urls.first)
+        }
+
+        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+            onPicked(nil)
+        }
+    }
+}
+
+// MARK: - Online lyrics search sheet
+
+/// Interactive search sheet shown inside Now Playing. It lists results from Paxsenix,
+/// BetterLyrics and LRCLIB, then applies a tapped result and closes.
+private struct NowPlayingLyricsSearchSheet: View {
+    @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var player: PlayerEngine
+    @Environment(\.dismiss) private var dismiss
+
+    let track: Track
+    let onApplied: () -> Void
+
+    @State private var query: String
+    @State private var results: [OnlineCandidate] = []
+    @State private var isSearching = false
+    @State private var hasSearched = false
+    @State private var errorMessage: String?
+    @State private var applyError: String?
+    @State private var applyingId: String?
+
+    init(track: Track, onApplied: @escaping () -> Void = {}) {
+        self.track = track
+        self.onApplied = onApplied
+        let prefill = [track.title, track.artist]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        _query = State(initialValue: prefill)
+    }
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            VStack(alignment: .leading, spacing: 12) {
+                header
+                searchBar
+                if let applyError, !applyError.isEmpty {
+                    Text(applyError)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .fill(Color.red.opacity(0.28))
+                        )
+                }
+                content
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 24)
+            .padding(.bottom, 10)
+        }
+        .task {
+            if !hasSearched {
+                await runSearch()
+            }
+        }
+    }
+
+    private var header: some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Search Lyrics")
+                    .font(.system(size: 22, weight: .bold))
+                    .foregroundStyle(.white)
+                Text("\(track.title) • \(track.artist)")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .lineLimit(1)
+            }
+            Spacer()
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Close")
+        }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.5))
+                TextField("Song title or artist", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .onSubmit { Task { await runSearch() } }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.white.opacity(0.08))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.08), lineWidth: 1)
+                    )
+            )
+            Button {
+                Task { await runSearch() }
+            } label: {
+                HStack(spacing: 6) {
+                    if isSearching {
+                        ProgressView().tint(.black).scaleEffect(0.8)
+                    }
+                    Text("Search")
+                        .font(.system(size: 14, weight: .bold))
+                }
+                .foregroundStyle(.black)
+                .padding(.horizontal, 14)
+                .frame(height: 40)
+                .background(Capsule().fill(Color.white))
+            }
+            .buttonStyle(.plain)
+            .disabled(isSearching)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if isSearching || !hasSearched {
+            VStack(spacing: 12) {
+                Spacer()
+                ProgressView().tint(.white)
+                Text("Searching Paxsenix, BetterLyrics & LRCLIB…")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .multilineTextAlignment(.center)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 16)
+        } else if results.isEmpty, let errorMessage, !errorMessage.isEmpty {
+            VStack(spacing: 10) {
+                Spacer()
+                Image(systemName: "exclamationmark.triangle")
+                    .font(.system(size: 34, weight: .semibold))
+                    .foregroundStyle(Color.orange.opacity(0.85))
+                Text("Search failed")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+                Text(errorMessage)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                Button {
+                    Task { await runSearch() }
+                } label: {
+                    SecondaryButtonLabel(title: "Try Again", systemImage: "arrow.clockwise")
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else if results.isEmpty {
+            VStack(spacing: 10) {
+                Spacer()
+                Image(systemName: "text.quote")
+                    .font(.system(size: 34, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.35))
+                Text("No lyrics found")
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+                Text("No matching lyrics came back for “\(query.trimmingCharacters(in: .whitespacesAndNewlines))”. Try a different title or artist.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(results) { candidate in
+                        resultRow(candidate)
+                    }
+                }
+                .padding(.bottom, 12)
+            }
+            .scrollIndicators(.hidden)
+        }
+    }
+
+    private func resultRow(_ c: OnlineCandidate) -> some View {
+        let isApplying = applyingId == c.id
+        return Button {
+            applyCandidate(c)
+        } label: {
+            HStack(alignment: .top, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(c.title)
+                        .font(.system(size: 14.5, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                    Text(c.artists.joined(separator: ", "))
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .lineLimit(1)
+                    HStack(spacing: 5) {
+                        PillBadge(text: c.sourceLabel, color: sourceColor(c.source))
+                        PillBadge(text: c.formatLabel, color: .white)
+                        if c.isSynced {
+                            PillBadge(text: "Synced", color: .green)
+                        }
+                        if c.isExplicitCandidate {
+                            PillBadge(text: "Explicit", color: .pink)
+                        }
+                    }
+                    if let dur = c.duration {
+                        Text(formatTime(dur))
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.45))
+                    }
+                }
+                Spacer(minLength: 4)
+                if isApplying {
+                    ProgressView().tint(.white).padding(.top, 4)
+                } else {
+                    Image(systemName: "arrow.down.circle")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.6))
+                        .padding(.top, 2)
+                }
+            }
+            .padding(12)
+            .background(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .fill(Color.white.opacity(0.055))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.07), lineWidth: 1)
+                    )
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(applyingId != nil)
+    }
+
+    private func sourceColor(_ source: OnlineSource) -> Color {
+        switch source {
+        case .paxsenix: return .orange
+        case .betterlyrics: return .cyan
+        case .lrclib: return .green
+        }
+    }
+
+    @MainActor
+    private func runSearch() async {
+        let clean = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            results = []
+            errorMessage = nil
+            applyError = nil
+            hasSearched = true
+            isSearching = false
+            return
+        }
+        isSearching = true
+        errorMessage = nil
+        applyError = nil
+        let duration: Double = (player.currentTrackId == track.id && player.duration > 0)
+            ? player.duration
+            : track.duration
+        let res = await OnlineLyricsAPI.searchOnlineTtmlMatches(
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            duration: duration,
+            customQuery: clean,
+            forceRefresh: true,
+            includeAlternatives: true,
+            appleTrackId: track.appleTrackId,
+            onStatus: nil
+        )
+        results = res.matches
+        isSearching = false
+        hasSearched = true
+        if res.matches.isEmpty && res.status == "error" {
+            errorMessage = res.statusMessage.isEmpty
+                ? "All lyrics sources failed. Check your connection and try again."
+                : res.statusMessage
+        } else if res.matches.isEmpty && !res.errors.isEmpty {
+            errorMessage = res.errors.joined(separator: "\n")
+        } else {
+            errorMessage = nil
+        }
+    }
+
+    private func applyCandidate(_ candidate: OnlineCandidate) {
+        guard applyingId == nil else { return }
+        applyingId = candidate.id
+        applyError = nil
+        let duration: Double = (player.currentTrackId == track.id && player.duration > 0)
+            ? player.duration
+            : track.duration
+        Task {
+            let res = await OnlineLyricsAPI.fetchAndParseOnlineLyrics(
+                candidate: candidate,
+                trackTitle: track.title,
+                trackArtist: track.artist,
+                trackDuration: duration > 0 ? duration : nil,
+                forceRefresh: false
+            )
+            await MainActor.run {
+                applyingId = nil
+                if res.status == "found", let raw = res.lyricsRaw, !raw.isEmpty {
+                    let source: LyricsSource = res.lyricsFormat == .lrc ? .lrc : (res.lyricsFormat == .plain ? .manual : .ttml)
+                    model.saveLyrics(trackId: track.id, lyricsRaw: raw, source: source, rawLyricFile: candidate.rawLyricFile)
+                    model.activeOnlineFileByTrack[track.id] = candidate.rawLyricFile
+                    onApplied()
+                    dismiss()
+                } else {
+                    applyError = res.message.isEmpty
+                        ? "Could not load lyrics from \(candidate.sourceLabel)."
+                        : res.message
+                }
+            }
+        }
     }
 }
 

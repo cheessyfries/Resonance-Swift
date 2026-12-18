@@ -9,6 +9,34 @@ struct HTTPTextResponse {
     var json: Any?
 }
 
+/// Thread-safe per-provider outcome tracker for a single lyrics search.
+final class OnlineFailureTracker: @unchecked Sendable {
+    private let lock = NSLock()
+    private var successes: [String: Int] = [:]
+    private var failures: [String: Int] = [:]
+
+    func succeed(_ source: String) {
+        lock.lock()
+        successes[source, default: 0] += 1
+        lock.unlock()
+    }
+
+    func fail(_ source: String) {
+        lock.lock()
+        failures[source, default: 0] += 1
+        lock.unlock()
+    }
+
+    /// Sources whose requests all failed.
+    var failedSources: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return failures.keys
+            .filter { (successes[$0] ?? 0) == 0 && (failures[$0] ?? 0) > 0 }
+            .sorted()
+    }
+}
+
 enum OnlineLyricsAPI {
     static let lrclibGetURL = "https://lrclib.net/api/get"
     static let lrclibSearchURL = "https://lrclib.net/api/search"
@@ -135,11 +163,15 @@ enum OnlineLyricsAPI {
         cleanArtist: String,
         customQuery: String?,
         allowInstrumental: Bool,
-        targetDurationSec: Double
+        targetDurationSec: Double,
+        failureTracker: OnlineFailureTracker? = nil
     ) async -> [ItunesTrack] {
         let trimmedQuery = customQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let searchTerm = trimmedQuery.isEmpty ? [cleanTitle, cleanArtist].filter { !$0.isEmpty }.joined(separator: " ") : trimmedQuery
-        if searchTerm.isEmpty { return [] }
+        if searchTerm.isEmpty {
+            failureTracker?.fail("iTunes")
+            return []
+        }
 
         var itunesItems: [ItunesTrack] = []
         if let itunesURL = makeURL("https://itunes.apple.com/search", query: [
@@ -147,7 +179,12 @@ enum OnlineLyricsAPI {
         ]) {
             if let res = try? await get(itunesURL), res.ok {
                 itunesItems = itunesTracks(fromJSON: res.json)
+                failureTracker?.succeed("iTunes")
+            } else {
+                failureTracker?.fail("iTunes")
             }
+        } else {
+            failureTracker?.fail("iTunes")
         }
         let explicitDiscovered = await discoverExplicitAppleMusicTracks(searchTerm: searchTerm)
 
@@ -202,13 +239,14 @@ enum OnlineLyricsAPI {
         targetDurationSec: Double,
         cleanTitle: String,
         cleanArtist: String,
-        isManualQuery: Bool
+        isManualQuery: Bool,
+        failureTracker: OnlineFailureTracker? = nil
     ) async -> [OnlineCandidate] {
         let topTracks = Array(tracks.prefix(5))
         return await withTaskGroup(of: OnlineCandidate?.self) { group in
             for track in topTracks {
                 group.addTask {
-                    await paxsenixCandidate(for: track, targetDurationSec: targetDurationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery)
+                    await paxsenixCandidate(for: track, targetDurationSec: targetDurationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
                 }
             }
             var results: [OnlineCandidate] = []
@@ -224,7 +262,8 @@ enum OnlineLyricsAPI {
         targetDurationSec: Double,
         cleanTitle: String,
         cleanArtist: String,
-        isManualQuery: Bool
+        isManualQuery: Bool,
+        failureTracker: OnlineFailureTracker? = nil
     ) async -> OnlineCandidate? {
         guard let trackName = t.trackName, let artistName = t.artistName, !trackName.isEmpty, !artistName.isEmpty else { return nil }
         if LyricsText.scoreArtistMatch(artistName, cleanArtist) < 80 { return nil }
@@ -243,8 +282,10 @@ enum OnlineLyricsAPI {
             makeURL(paxsenixURL, query: [("id", trackId)])
         ].compactMap { $0 }
 
+        var sawOKResponse = false
         for url in endpoints {
             guard let res = try? await get(url), res.ok else { continue }
+            sawOKResponse = true
             guard let ttml = LyricsParser.extractTtmlXml(res.text, res.json) else { continue }
             let parsed = LyricsParser.detectAndParseLyrics(ttml, audioDurationSec: durationSec > 0 ? durationSec : nil)
             guard let synced = parsed.syncedLyrics, !synced.isEmpty else { continue }
@@ -257,6 +298,7 @@ enum OnlineLyricsAPI {
             let explicitAdjustment = isCensoredOrCleaned ? -1000 : (isUncensoredExplicit ? 500 : 0)
             let score = (hasWordSync ? 600 : 450) + explicitAdjustment
 
+            failureTracker?.succeed("Paxsenix")
             return OnlineCandidate(
                 id: "paxsenix:\(trackId)",
                 source: .paxsenix,
@@ -277,6 +319,11 @@ enum OnlineLyricsAPI {
                 inlineLrcOrPlain: nil
             )
         }
+        if sawOKResponse {
+            failureTracker?.succeed("Paxsenix")
+        } else {
+            failureTracker?.fail("Paxsenix")
+        }
         return nil
     }
 
@@ -287,13 +334,14 @@ enum OnlineLyricsAPI {
         targetDurationSec: Double,
         cleanTitle: String,
         cleanArtist: String,
-        isManualQuery: Bool
+        isManualQuery: Bool,
+        failureTracker: OnlineFailureTracker? = nil
     ) async -> [OnlineCandidate] {
         let topTracks = Array(tracks.prefix(5))
         return await withTaskGroup(of: OnlineCandidate?.self) { group in
             for track in topTracks {
                 group.addTask {
-                    await betterLyricsCandidate(for: track, targetDurationSec: targetDurationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery)
+                    await betterLyricsCandidate(for: track, targetDurationSec: targetDurationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
                 }
             }
             var results: [OnlineCandidate] = []
@@ -309,7 +357,8 @@ enum OnlineLyricsAPI {
         targetDurationSec: Double,
         cleanTitle: String,
         cleanArtist: String,
-        isManualQuery: Bool
+        isManualQuery: Bool,
+        failureTracker: OnlineFailureTracker? = nil
     ) async -> OnlineCandidate? {
         guard let trackName = t.trackName, let artistName = t.artistName, !trackName.isEmpty, !artistName.isEmpty else { return nil }
         if LyricsText.scoreArtistMatch(artistName, cleanArtist) < 80 { return nil }
@@ -330,8 +379,10 @@ enum OnlineLyricsAPI {
             makeURL(betterLyricsProxyURL, query: query)
         ].compactMap { $0 }
 
+        var sawOKResponse = false
         for url in endpoints {
             guard let res = try? await get(url), res.ok else { continue }
+            sawOKResponse = true
             guard let ttml = LyricsParser.extractTtmlXml(res.text, res.json) else { continue }
             let parsed = LyricsParser.detectAndParseLyrics(ttml, audioDurationSec: durationSec > 0 ? durationSec : nil)
             guard let synced = parsed.syncedLyrics, !synced.isEmpty else { continue }
@@ -344,6 +395,7 @@ enum OnlineLyricsAPI {
             let explicitAdjustment = isCensoredOrCleaned ? -1000 : (isUncensoredExplicit ? 500 : 0)
             let score = (hasWordSync ? 600 : 450) + explicitAdjustment
 
+            failureTracker?.succeed("BetterLyrics")
             return OnlineCandidate(
                 id: "betterlyrics:\(trackId)",
                 source: .betterlyrics,
@@ -364,6 +416,11 @@ enum OnlineLyricsAPI {
                 inlineLrcOrPlain: nil
             )
         }
+        if sawOKResponse {
+            failureTracker?.succeed("BetterLyrics")
+        } else {
+            failureTracker?.fail("BetterLyrics")
+        }
         return nil
     }
 
@@ -373,7 +430,8 @@ enum OnlineLyricsAPI {
         cleanTitle: String,
         cleanArtist: String,
         durationSec: Double,
-        customQuery: String?
+        customQuery: String?,
+        failureTracker: OnlineFailureTracker? = nil
     ) async -> [OnlineCandidate] {
         var candidates: [OnlineCandidate] = []
         var seenIds = Set<Int>()
@@ -429,15 +487,20 @@ enum OnlineLyricsAPI {
 
         if !cq.isEmpty {
             if let url = makeURL(lrclibSearchURL, query: [("q", cq)]), let res = try? await get(url), res.ok {
+                failureTracker?.succeed("LRCLIB")
                 for item in lrclibItems(fromJSON: res.json) { process(item) }
+            } else {
+                failureTracker?.fail("LRCLIB")
             }
             return candidates
         }
 
+        var sawOKResponse = false
         if !cleanTitle.isEmpty && !cleanArtist.isEmpty {
             var query: [(String, String)] = [("track_name", cleanTitle), ("artist_name", cleanArtist)]
             if durationSec > 0 { query.append(("duration", String(Int(durationSec.rounded())))) }
             if let url = makeURL(lrclibGetURL, query: query), let res = try? await get(url), res.ok {
+                sawOKResponse = true
                 let list = lrclibItems(fromJSON: res.json)
                 if let first = list.first { process(first) }
             }
@@ -445,7 +508,13 @@ enum OnlineLyricsAPI {
 
         let q = [cleanTitle, cleanArtist].filter { !$0.isEmpty }.joined(separator: " ")
         if !q.isEmpty, let url = makeURL(lrclibSearchURL, query: [("q", q)]), let res = try? await get(url), res.ok {
+            sawOKResponse = true
             for item in lrclibItems(fromJSON: res.json) { process(item) }
+        }
+        if sawOKResponse {
+            failureTracker?.succeed("LRCLIB")
+        } else {
+            failureTracker?.fail("LRCLIB")
         }
         return candidates
     }

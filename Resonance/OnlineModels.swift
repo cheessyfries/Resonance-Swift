@@ -61,6 +61,7 @@ struct OnlineSearchResult {
     var matches: [OnlineCandidate]
     var statusMessage: String
     var errors: [String]
+    var failedSources: [String] = []
 }
 
 struct OnlineFetchResult {

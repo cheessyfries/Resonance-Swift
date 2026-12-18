@@ -71,12 +71,14 @@ extension OnlineLyricsAPI {
 
         onStatus?("Searching Paxsenix, BetterLyrics & LRCLIB...")
 
+        let failureTracker = OnlineFailureTracker()
         var itunesTracks = await resolveAppleMusicTracks(
             cleanTitle: cleanTitle,
             cleanArtist: cleanArtist,
             customQuery: customQuery,
             allowInstrumental: allowInstrumental,
-            targetDurationSec: durationSec
+            targetDurationSec: durationSec,
+            failureTracker: failureTracker
         )
 
         if let appleTrackId, regexGroups(#"^\d+$"#, in: appleTrackId).first != nil, let numId = Int(appleTrackId) {
@@ -93,9 +95,9 @@ extension OnlineLyricsAPI {
             }
         }
 
-        async let paxTask = queryPaxsenixTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery)
-        async let blTask = queryBetterLyricsTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery)
-        async let lrclibTask = queryLrclibBackup(cleanTitle: cleanTitle, cleanArtist: cleanArtist, durationSec: durationSec, customQuery: customQuery)
+        async let paxTask = queryPaxsenixTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
+        async let blTask = queryBetterLyricsTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
+        async let lrclibTask = queryLrclibBackup(cleanTitle: cleanTitle, cleanArtist: cleanArtist, durationSec: durationSec, customQuery: customQuery, failureTracker: failureTracker)
         let (paxCandidates, blCandidates, lrclibCandidates) = await (paxTask, blTask, lrclibTask)
 
         func passesStrictGate(_ m: OnlineCandidate) -> Bool {
@@ -117,7 +119,7 @@ extension OnlineLyricsAPI {
 
         let appleMatches = (paxsenixMatches + betterLyricsMatches).sorted(by: compareCandidates)
         let sortedLrclibMatches = lrclibMatches.sorted(by: compareCandidates)
-        let allMatches: [OnlineCandidate] = appleMatches + sortedLrclibMatches
+        let allMatches = deduplicateCandidates(appleMatches + sortedLrclibMatches)
 
         let paxCount = allMatches.filter { $0.source == .paxsenix }.count
         let blCount = allMatches.filter { $0.source == .betterlyrics }.count
@@ -137,24 +139,66 @@ extension OnlineLyricsAPI {
         _ = includeAlternatives
         _ = forceRefresh
 
+        let failed = failureTracker.failedSources
+        let allSourcesFailed = (failed.contains("Paxsenix") && failed.contains("BetterLyrics") && failed.contains("LRCLIB"))
+            || (failed.contains("iTunes") && failed.contains("LRCLIB"))
+
         let summary: String
+        let status: String
         if !allMatches.isEmpty {
             var s = "Paxsenix: \(paxCount) • BetterLyrics: \(blCount) • LRCLIB: \(lrclibCount)"
             if let top = topCandidate {
                 s += " (Top: \(top.sourceLabel) - \(topFormat))"
             }
             summary = s
+            status = "ok"
+        } else if allSourcesFailed {
+            summary = "All lyrics sources failed. Check your connection and try again."
+            status = "error"
         } else {
             summary = "No lyrics found"
+            status = "empty"
         }
         onStatus?(summary)
 
+        let errors: [String]
+        if allMatches.isEmpty && allSourcesFailed {
+            errors = failed.map { "\($0) request failed" }
+        } else {
+            errors = []
+        }
+
         return OnlineSearchResult(
-            status: allMatches.isEmpty ? "error" : "ok",
+            status: status,
             matches: allMatches,
             statusMessage: summary,
-            errors: allMatches.isEmpty ? ["No lyrics returned from online providers"] : []
+            errors: errors,
+            failedSources: failed
         )
+    }
+
+    /// Removes identical results returned by more than one source, keeping the best ranked one.
+    static func deduplicateCandidates(_ candidates: [OnlineCandidate]) -> [OnlineCandidate] {
+        var seen = Set<String>()
+        var result: [OnlineCandidate] = []
+        for candidate in candidates {
+            let titleKey = LyricsText.normalizeQuery(LyricsText.cleanTrackTitle(candidate.title), stripBrackets: true)
+            let artistKey = candidate.artists
+                .map { LyricsText.normalizeQuery(LyricsText.cleanArtistName($0), stripBrackets: true) }
+                .filter { !$0.isEmpty }
+                .joined(separator: ",")
+            let durationKey: String
+            if let duration = candidate.duration, duration.isFinite, duration > 0 {
+                durationKey = String(Int(duration.rounded()))
+            } else {
+                durationKey = "na"
+            }
+            let key = "\(titleKey)|\(artistKey)|\(durationKey)|\(candidate.isSynced ? "synced" : "plain")"
+            if seen.insert(key).inserted {
+                result.append(candidate)
+            }
+        }
+        return result
     }
 
     static func fetchAndParseOnlineLyrics(
