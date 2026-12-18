@@ -56,7 +56,6 @@ final class AppModel: ObservableObject {
 
     let store = LibraryStore.shared
     let player = PlayerEngine()
-    let nowPlayingTransition = NowPlayingTransition()
     private var cancellables = Set<AnyCancellable>()
     private var autoLyricsAttempted = Set<String>()
     private var minimizeAccumulated: CGFloat = 0
@@ -138,12 +137,10 @@ final class AppModel: ObservableObject {
     }
 
     func openNowPlaying() {
-        nowPlayingTransition.dismissProgress = 0
         showingNowPlaying = true
     }
 
     func closeNowPlaying() {
-        nowPlayingTransition.dismissProgress = 1
         showingNowPlaying = false
     }
 
@@ -382,7 +379,6 @@ final class AppModel: ObservableObject {
         showingLyrics = false
         showingNowPlaying = false
         bottomBarMinimized = false
-        nowPlayingTransition.dismissProgress = 0
         prefs.lastTrackId = nil
         savePrefs()
         store.saveTracks(tracks)
