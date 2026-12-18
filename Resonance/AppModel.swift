@@ -193,6 +193,91 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Imports one or more folders chosen with the system folder picker.
+    /// Holds security-scoped access while enumerating and copying files, then releases it.
+    func importFolderURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        isImporting = true
+        importStatus = "Scanning folder…"
+
+        Task {
+            var scoped: [(URL, Bool)] = []
+            for url in urls {
+                scoped.append((url, url.startAccessingSecurityScopedResource()))
+            }
+            defer {
+                for (url, didStart) in scoped where didStart {
+                    url.stopAccessingSecurityScopedResource()
+                }
+            }
+
+            let fm = FileManager.default
+            var files: [URL] = []
+            var seen = Set<String>()
+            var audioCount = 0
+
+            for (root, _) in scoped {
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: root.path, isDirectory: &isDir) else { continue }
+                if isDir.boolValue {
+                    guard let enumerator = fm.enumerator(
+                        at: root,
+                        includingPropertiesForKeys: [.isRegularFileKey],
+                        options: [.skipsHiddenFiles]
+                    ) else { continue }
+                    for case let fileURL as URL in enumerator {
+                        let ext = fileURL.pathExtension.lowercased()
+                        let path = fileURL.standardizedFileURL.path
+                        if LibraryStore.supportedExtensions.contains(ext) {
+                            if seen.insert(path).inserted {
+                                files.append(fileURL)
+                                audioCount += 1
+                            }
+                        } else if LibraryStore.lyricExtensions.contains(ext) {
+                            if seen.insert(path).inserted {
+                                files.append(fileURL)
+                            }
+                        }
+                    }
+                } else {
+                    let ext = root.pathExtension.lowercased()
+                    let path = root.standardizedFileURL.path
+                    if LibraryStore.supportedExtensions.contains(ext), seen.insert(path).inserted {
+                        files.append(root)
+                        audioCount += 1
+                    } else if LibraryStore.lyricExtensions.contains(ext), seen.insert(path).inserted {
+                        files.append(root)
+                    }
+                }
+            }
+
+            if audioCount == 0 {
+                await MainActor.run {
+                    self.finishImport(message: "No supported audio files found in that folder.")
+                }
+                return
+            }
+
+            let added = await self.store.importAudioFiles(files) { [weak self] msg in
+                DispatchQueue.main.async { self?.importStatus = msg }
+            }
+
+            await MainActor.run {
+                if added.isEmpty {
+                    self.finishImport(message: "Could not import audio files from that folder.")
+                } else {
+                    self.tracks.insert(contentsOf: added, at: 0)
+                    self.store.saveTracks(self.tracks)
+                    self.finishImport(message: "Saved \(added.count) \(added.count == 1 ? "song" : "songs") offline")
+                }
+            }
+        }
+    }
+
+    func reportImportError(_ message: String) {
+        finishImport(message: message)
+    }
+
     private func finishImport(message: String) {
         isImporting = false
         importStatus = message
