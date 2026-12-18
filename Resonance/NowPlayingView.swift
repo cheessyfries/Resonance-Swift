@@ -31,6 +31,15 @@ struct NowPlayingView: View {
         isScrubbing ? scrubValue : player.currentTime
     }
 
+    private func metadataLabel(for track: Track) -> String {
+        let ext = track.fileExtension
+        let format = ext.isEmpty ? track.format.uppercased() : ext.uppercased()
+        if track.bitrateKbps > 0 {
+            return "\(format) • \(track.bitrateKbps) kbps"
+        }
+        return format
+    }
+
     private var timeBinding: Binding<Double> {
         Binding(
             get: { isScrubbing ? scrubValue : player.currentTime },
@@ -75,6 +84,14 @@ struct NowPlayingView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.4))
                     .lineLimit(1)
+                Text(metadataLabel(for: track))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.white.opacity(0.07)))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                    .padding(.top, 4)
             }
             .padding(.horizontal, 24)
 
@@ -257,20 +274,23 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
 
             Button {
-                model.showingLyrics = true
+                model.toggleFavorite(trackId: track.id)
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: track.lyricsRaw == nil ? "text.badge.plus" : "text.quote")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text(track.lyricsRaw == nil ? "Lyrics" : "View Lyrics")
+                    Image(systemName: track.isFavorite ? "heart.fill" : "heart")
+                        .font(.system(size: 14, weight: .semibold))
+                    Text(track.isFavorite ? "Favorited" : "Favorite")
                         .font(.system(size: 13, weight: .semibold))
                         .lineLimit(1)
                         .fixedSize(horizontal: true, vertical: false)
                 }
-                .foregroundStyle(.white)
+                .foregroundStyle(track.isFavorite ? Color.pink : Color.white.opacity(0.8))
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.12)))
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill((track.isFavorite ? Color.pink : Color.white).opacity(track.isFavorite ? 0.18 : 0.07))
+                )
             }
             .buttonStyle(.plain)
         }
