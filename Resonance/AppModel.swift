@@ -56,8 +56,6 @@ final class AppModel: ObservableObject {
     let player = PlayerEngine()
     private var cancellables = Set<AnyCancellable>()
     private var autoLyricsAttempted = Set<String>()
-    private var moduleLyricsAttempted = Set<String>()
-    private var moduleLyricsInFlight = Set<String>()
 
     init() {
         prefs = store.loadPreferences()
@@ -136,9 +134,6 @@ final class AppModel: ObservableObject {
 
     func openNowPlaying() {
         showingNowPlaying = true
-        if let id = player.currentTrackId {
-            Task { await self.autoLoadLyricsIfNeeded(trackId: id) }
-        }
     }
 
     func closeNowPlaying() {
@@ -368,9 +363,6 @@ final class AppModel: ObservableObject {
     private func autoLoadLyricsIfNeeded(trackId: String) async {
         guard let track = tracks.first(where: { $0.id == trackId }), (track.lyricsRaw ?? "").isEmpty else { return }
         let exactDuration: Double = (player.currentTrackId == trackId && player.duration > 0) ? player.duration : track.duration
-        if await loadModuleLyricsIfNeeded(track: track, duration: exactDuration) {
-            return
-        }
         guard let latest = tracks.first(where: { $0.id == trackId }), (latest.lyricsRaw ?? "").isEmpty else { return }
         if let cached = OnlineLyricsAPI.loadCachedOfflineTrackTtml(title: track.title, artist: track.artist, duration: exactDuration) {
             await MainActor.run {
@@ -383,39 +375,6 @@ final class AppModel: ObservableObject {
         guard player.isPlaying, !autoLyricsAttempted.contains(trackId) else { return }
         autoLyricsAttempted.insert(trackId)
         await performOnlineSearch(trackId: trackId, customQuery: nil, isAuto: true, forceRefresh: false)
-    }
-
-    /// Queries enabled lyrics modules once per track. Returns true when the request is
-    /// finished or already running, so the caller stops instead of duplicating work.
-    private func loadModuleLyricsIfNeeded(track: Track, duration: Double) async -> Bool {
-        let manager = ModuleManager.shared
-        let hasLyricsModules = await MainActor.run { !manager.enabledLyricsModuleIDs.isEmpty }
-        guard hasLyricsModules else { return false }
-
-        let trackId = track.id
-        let state = await MainActor.run { () -> String in
-            if moduleLyricsInFlight.contains(trackId) { return "busy" }
-            if moduleLyricsAttempted.contains(trackId) { return "done" }
-            moduleLyricsInFlight.insert(trackId)
-            moduleLyricsAttempted.insert(trackId)
-            return "started"
-        }
-        if state == "busy" { return true }
-        if state == "done" { return false }
-
-        let result = await manager.lyrics(title: track.title, artist: track.artist, duration: duration)
-
-        return await MainActor.run { () -> Bool in
-            self.moduleLyricsInFlight.remove(trackId)
-            guard let result else { return false }
-            let raw = result.lyrics.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !raw.isEmpty,
-                  let idx = self.tracks.firstIndex(where: { $0.id == trackId }),
-                  (self.tracks[idx].lyricsRaw ?? "").isEmpty else { return false }
-            let source = LyricsImportContent.source(for: raw, fileExtension: result.format)
-            self.saveLyrics(trackId: trackId, lyricsRaw: raw, source: source)
-            return true
-        }
     }
 
     func searchOnlineLyrics(track: Track, customQuery: String? = nil, forceRefresh: Bool = false) {

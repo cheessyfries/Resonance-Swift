@@ -3,9 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
-    @EnvironmentObject private var modules: ModuleManager
     @State private var showClearConfirm = false
-    @State private var showModuleImporter = false
 
     private let crossfadeOptions: [(String, Double)] = [("Off", 0), ("3s", 3), ("6s", 6)]
     private let skipOptions: [Int] = [5, 10, 15, 30]
@@ -140,67 +138,6 @@ struct SettingsView: View {
                     .opacity(model.tracks.isEmpty ? 0.4 : 1)
                 }
 
-                settingsCard(title: "Modules & Extensions", icon: "puzzlepiece.extension") {
-                    if let message = modules.statusMessage, !message.isEmpty {
-                        HStack(alignment: .top, spacing: 8) {
-                            Image(systemName: "info.circle")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                            Text(message)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.78))
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(10)
-                        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06)))
-                    }
-
-                    if modules.modules.isEmpty {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("No modules installed")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                            Text("Add 8spine-style JavaScript modules (.js with a @manifest header or a companion .json file). Share a file to Resonance, open it from Files, or import it here. Enabled lyrics modules are queried automatically when a song has no lyrics.")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.white.opacity(0.5))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    } else {
-                        VStack(spacing: 0) {
-                            ForEach(Array(modules.modules.enumerated()), id: \.element.id) { index, module in
-                                SwipeToDeleteRow(onDelete: { modules.deleteModule(module.id) }) {
-                                    moduleRow(module)
-                                }
-                                if index < modules.modules.count - 1 { divider }
-                            }
-                        }
-                    }
-
-                    divider
-
-                    Button {
-                        showModuleImporter = true
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: "square.and.arrow.down")
-                            Text("Import Module")
-                        }
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.08)))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-
-                    Text("Swipe a module to the left to delete it. Enabled lyrics modules are stored in Application Support/ResonanceModules.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.42))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
                 Text("Resonance • Native SwiftUI rewrite for iOS 18+")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.35))
@@ -220,14 +157,6 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("All imported songs, artwork and playback state will be removed from this device.")
-        }
-        .sheet(isPresented: $showModuleImporter) {
-            DocumentPickerRepresentable(contentTypes: ModuleManager.importContentTypes, allowsMultipleSelection: true) { urls in
-                showModuleImporter = false
-                guard !urls.isEmpty else { return }
-                modules.importModuleFiles(urls)
-            }
-            .ignoresSafeArea()
         }
     }
 
@@ -289,126 +218,5 @@ struct SettingsView: View {
                 )
         }
         .buttonStyle(.plain)
-    }
-
-    private func moduleRow(_ module: ModuleInfo) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(module.name)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .lineLimit(1)
-                        Text("v\(module.version)")
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.5))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Color.white.opacity(0.07)))
-                    }
-                    Text(moduleSubtitle(module))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.5))
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 8)
-                Toggle("", isOn: Binding(
-                    get: { module.enabled },
-                    set: { newValue in modules.setEnabled(newValue, for: module.id) }
-                ))
-                .labelsHidden()
-                .tint(Color.accentColor)
-                .disabled(module.error != nil)
-                .opacity(module.error == nil ? 1 : 0.4)
-            }
-            if let description = module.description, !description.isEmpty {
-                Text(description)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let error = module.error, !error.isEmpty {
-                HStack(alignment: .top, spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.orange)
-                    Text(error)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(Color.orange.opacity(0.95))
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .padding(.vertical, 10)
-        .padding(.trailing, 4)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .contentShape(Rectangle())
-    }
-
-    private func moduleSubtitle(_ module: ModuleInfo) -> String {
-        var parts: [String] = [module.isLyricsModule ? "Lyrics" : module.type.capitalized]
-        if let author = module.author, !author.isEmpty { parts.append("by \(author)") }
-        parts.append(module.filename)
-        return parts.joined(separator: " • ")
-    }
-}
-
-/// Row wrapper that reveals a Delete button when swiped to the left.
-private struct SwipeToDeleteRow<Content: View>: View {
-    let onDelete: () -> Void
-    let content: () -> Content
-
-    @State private var offset: CGFloat = 0
-    @State private var dragBase: CGFloat?
-
-    private let revealWidth: CGFloat = 84
-
-    var body: some View {
-        ZStack(alignment: .trailing) {
-            Button(role: .destructive) {
-                withAnimation(.easeOut(duration: 0.2)) { offset = 0 }
-                onDelete()
-            } label: {
-                VStack(spacing: 3) {
-                    Image(systemName: "trash")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("Delete")
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(.white)
-                .frame(width: revealWidth)
-                .frame(maxHeight: .infinity)
-                .background(
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(Color.red.opacity(0.85))
-                )
-            }
-            .buttonStyle(.plain)
-            .opacity(offset < -4 ? 1 : 0)
-            .accessibilityLabel("Delete module")
-
-            content()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .offset(x: offset)
-        }
-        .clipped()
-        .simultaneousGesture(
-            DragGesture(minimumDistance: 18, coordinateSpace: .local)
-                .onChanged { value in
-                    guard abs(value.translation.width) > abs(value.translation.height) else { return }
-                    if dragBase == nil { dragBase = offset }
-                    let base = dragBase ?? 0
-                    offset = min(0, max(-revealWidth, base + value.translation.width))
-                }
-                .onEnded { value in
-                    guard let base = dragBase else { return }
-                    dragBase = nil
-                    let final = base + value.translation.width
-                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
-                        offset = final < -revealWidth / 2 ? -revealWidth : 0
-                    }
-                }
-        )
     }
 }

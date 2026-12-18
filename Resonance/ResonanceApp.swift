@@ -27,19 +27,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 struct ResonanceApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
-    @StateObject private var modules = ModuleManager.shared
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(model)
                 .environmentObject(model.player)
-                .environmentObject(modules)
                 .preferredColorScheme(.dark)
                 .tint(.white)
-                .onOpenURL { url in
-                    ModuleManager.shared.importModuleFiles([url])
-                }
         }
     }
 }

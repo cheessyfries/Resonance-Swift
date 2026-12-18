@@ -209,7 +209,7 @@ struct NowPlayingLyricsArea: View {
             if model.isSearchingLyrics {
                 HStack(spacing: 6) {
                     ProgressView().tint(.white)
-                    Text("Searching lyrics modules and online sources…")
+                    Text("Searching online sources…")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(.white.opacity(0.6))
                 }
