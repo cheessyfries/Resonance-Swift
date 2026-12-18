@@ -5,38 +5,21 @@ struct RootView: View {
     @EnvironmentObject private var player: PlayerEngine
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            AppBackground()
-
-            Group {
-                switch model.activeTab {
-                case .library:
-                    LibraryView()
-                case .favorites:
-                    FavoritesView()
-                case .playing:
-                    NowPlayingView()
-                case .settings:
-                    SettingsView()
-                }
+        TabView(selection: $model.activeTab) {
+            SwiftUI.Tab("Library", systemImage: Tab.library.iconName, value: Tab.library) {
+                tabContent { LibraryView() }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.bottom, 86)
-
-            VStack(spacing: 8) {
-                if let target = model.targetToastMessage {
-                    Text(target)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 8)
-                        .background(Capsule().fill(Color.white.opacity(0.12)))
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                }
-                FloatingTabBar()
+            SwiftUI.Tab("Favorites", systemImage: Tab.favorites.iconName, value: Tab.favorites) {
+                tabContent { FavoritesView() }
             }
-            .padding(.bottom, 4)
+            SwiftUI.Tab("Playing", systemImage: Tab.playing.iconName, value: Tab.playing) {
+                tabContent { NowPlayingView() }
+            }
+            SwiftUI.Tab("Settings", systemImage: Tab.settings.iconName, value: Tab.settings) {
+                tabContent { SettingsView() }
+            }
         }
+        .tint(.white)
         .fullScreenCover(isPresented: $model.showingLyrics) {
             LyricsView()
                 .environmentObject(model)
@@ -52,49 +35,94 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: model.optionsTarget?.id)
     }
+
+    @ViewBuilder
+    private func tabContent<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ZStack {
+            AppBackground()
+            content()
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            VStack(spacing: 8) {
+                if let target = model.targetToastMessage {
+                    Text(target)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Color.white.opacity(0.12)))
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+                if model.currentTrack != nil {
+                    MiniPlayerPill()
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 8)
+            .animation(.spring(response: 0.35, dampingFraction: 0.85), value: model.currentTrack != nil)
+        }
+    }
 }
 
-struct FloatingTabBar: View {
+/// Compact floating mini-player that sits directly above the native Liquid Glass tab bar.
+struct MiniPlayerPill: View {
     @EnvironmentObject private var model: AppModel
-    @Namespace private var tabNamespace
+    @EnvironmentObject private var player: PlayerEngine
 
     var body: some View {
-        HStack(spacing: 2) {
-            ForEach(Tab.allCases) { tab in
-                let selected = model.activeTab == tab
+        if let track = model.currentTrack {
+            HStack(spacing: 2) {
                 Button {
-                    withAnimation(.spring(response: 0.34, dampingFraction: 0.82)) {
-                        model.activeTab = tab
-                    }
+                    model.activeTab = .playing
                 } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: tab.iconName)
-                            .font(.system(size: 17, weight: .semibold))
-                            .frame(height: 20)
-                        Text(tab.label)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(selected ? Color.white : Color.white.opacity(0.52))
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background {
-                        if selected {
-                            Capsule()
-                                .fill(Color.clear)
-                                .modifier(LiquidGlassActivePill())
-                                .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
+                    HStack(spacing: 10) {
+                        ArtworkView(artworkName: track.artworkName, cornerRadius: 10, symbolSize: 36)
+                            .frame(width: 40, height: 40)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(track.title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            Text(track.artist)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.62))
+                                .lineLimit(1)
                         }
+                        Spacer(minLength: 4)
                     }
+                    .padding(.leading, 8)
+                    .padding(.vertical, 6)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+
+                Button {
+                    player.togglePlay()
+                } label: {
+                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.system(size: 16, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    player.next()
+                } label: {
+                    Image(systemName: "forward.end.fill")
+                        .font(.system(size: 15, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
             }
+            .padding(.trailing, 4)
+            .modifier(LiquidGlassPill())
+            .shadow(color: Color.black.opacity(0.35), radius: 16, y: 8)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-        .padding(6)
-        .modifier(LiquidGlassPill())
-        .padding(.horizontal, 24)
-        .shadow(color: Color.black.opacity(0.35), radius: 18, y: 8)
     }
 }
 
@@ -127,21 +155,6 @@ struct LiquidGlassPill: ViewModifier {
                         lineWidth: 1
                     )
                 )
-        }
-    }
-}
-
-/// Sliding active tab pill: tinted Liquid Glass on iOS 26, glowing translucent glass on iOS 18.
-struct LiquidGlassActivePill: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content
-                .glassEffect(.regular.tint(.white.opacity(0.18)), in: Capsule())
-        } else {
-            content
-                .background(Capsule().fill(.ultraThinMaterial))
-                .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 0.8))
         }
     }
 }
