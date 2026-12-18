@@ -47,9 +47,10 @@ struct ArtworkView: View {
     let artworkName: String?
     var cornerRadius: CGFloat = 16
     var symbolSize: CGFloat = 28
+    var maxPixelSize: CGFloat = 160
 
     private var image: UIImage? {
-        LibraryStore.shared.artworkImage(named: artworkName)
+        LibraryStore.shared.artworkThumbnail(named: artworkName, maxPixelSize: maxPixelSize)
     }
 
     var body: some View {

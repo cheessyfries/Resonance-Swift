@@ -17,7 +17,7 @@ struct TrackOptionsSheet: View {
             if let track {
                 VStack(alignment: .leading, spacing: 14) {
                     HStack(spacing: 12) {
-                        ArtworkView(artworkName: track.artworkName, cornerRadius: 12, symbolSize: 34)
+                        ArtworkView(artworkName: track.artworkName, cornerRadius: 12, symbolSize: 34, maxPixelSize: 200)
                             .frame(width: 58, height: 58)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(track.title)
@@ -39,7 +39,7 @@ struct TrackOptionsSheet: View {
                     optionRow(icon: "play.fill", title: "Play Now", tint: .white) {
                         let queue = target.queueIds ?? [track.id]
                         model.playbackOriginAlbum = target.originAlbum
-                        model.activeTab = .playing
+                        model.openNowPlaying()
                         player.play(trackId: track.id, queueIds: queue, autoplay: true)
                         dismiss()
                     }
@@ -48,7 +48,7 @@ struct TrackOptionsSheet: View {
                         if player.currentTrackId == nil {
                             let queue = target.queueIds ?? [track.id]
                             model.playbackOriginAlbum = target.originAlbum
-                            model.activeTab = .playing
+                            model.openNowPlaying()
                             player.play(trackId: track.id, queueIds: queue, autoplay: true)
                         } else {
                             player.queuePlayNext(track.id)
