@@ -75,14 +75,39 @@ enum AudioMetadataReader {
             }
         }
 
-        if meta.title == nil || meta.artist == nil {
-            let fallback = fallbackFromFileName(fileName)
-            if meta.title == nil { meta.title = fallback.title }
-            if meta.artist == nil { meta.artist = fallback.artist }
-            if meta.trackNumber == nil { meta.trackNumber = fallback.trackNumber }
-        }
+        let fallback = fallbackFromFileName(fileName)
+        if meta.title == nil { meta.title = fallback.title }
+        if meta.artist == nil { meta.artist = fallback.artist }
+        if meta.trackNumber == nil { meta.trackNumber = fallback.trackNumber }
         if meta.album == nil || meta.album?.isEmpty == true { meta.album = "Single / Unknown Album" }
         return meta
+    }
+
+    /// Reads only track and disc numbers from an audio file. Used to repair songs imported before trkn/disk parsing was fixed.
+    static func readTrackDiscNumbers(url: URL) async -> (track: Int?, disc: Int?) {
+        var trackNumber: Int?
+        var discNumber: Int?
+        let asset = AVURLAsset(url: url)
+        if let items = try? await asset.load(.metadata) {
+            for item in items {
+                let ident = (item.identifier?.rawValue ?? "").lowercased()
+                let key = (item.commonKey?.rawValue ?? "").lowercased()
+                let isDiscItem = ident.contains("disk") || ident.contains("tpos") || ident.contains("partofset")
+                let isTrackItem = !isDiscItem && (ident.contains("trkn") || ident.contains("trck") || ident.contains("tracknumber") || ident.contains("track_number") || ident.contains("track number") || key == "tracknumber")
+                guard isTrackItem || isDiscItem else { continue }
+                let str: String? = try? await item.load(.stringValue)
+                let data: Data? = try? await item.load(.dataValue)
+                let num: NSNumber? = try? await item.load(.numberValue)
+                if isTrackItem, trackNumber == nil,
+                   let n = parseTrackOrDiscNumber(str: str, data: data, num: num, isITunesPair: ident.contains("trkn")) {
+                    trackNumber = n
+                } else if isDiscItem, discNumber == nil,
+                          let n = parseTrackOrDiscNumber(str: str, data: data, num: num, isITunesPair: ident.contains("disk")) {
+                    discNumber = n
+                }
+            }
+        }
+        return (trackNumber, discNumber)
     }
 
     static func decodeTextData(_ data: Data) -> String? {

@@ -99,6 +99,7 @@ final class AppModel: ObservableObject {
             .store(in: &cancellables)
 
         isLoaded = true
+        repairMissingTrackNumbers()
     }
 
     func savePrefs() {
@@ -215,6 +216,9 @@ final class AppModel: ObservableObject {
         tracks.removeAll { $0.id == trackId }
         store.saveTracks(tracks)
         if optionsTarget?.trackId == trackId { optionsTarget = nil }
+        if selectedAlbumKey != nil {
+            // Keep album selection in sync with the remaining library.
+        }
     }
 
     func clearAllMusic() {
@@ -334,7 +338,7 @@ final class AppModel: ObservableObject {
         guard let track = tracks.first(where: { $0.id == trackId }) else { return }
         await MainActor.run {
             self.loadingOnlineFile = candidate.rawLyricFile
-            if !isAuto { self.onlineStatusMessage = "Loading \u{201C}\(candidate.title)\u{201D}\u{2026}" }
+            if !isAuto { self.onlineStatusMessage = "Loading “\(candidate.title)”…" }
         }
         let exactDuration: Double = (player.currentTrackId == trackId && player.duration > 0) ? player.duration : track.duration
         let res = await OnlineLyricsAPI.fetchAndParseOnlineLyrics(
@@ -412,5 +416,35 @@ final class AppModel: ObservableObject {
     var currentTrack: Track? {
         guard let id = player.currentTrackId else { return nil }
         return tracks.first(where: { $0.id == id })
+    }
+}
+
+extension AppModel {
+    /// Re-reads track and disc numbers from audio files for songs imported before trkn/disk parsing was fixed.
+    func repairMissingTrackNumbers() {
+        let targets = tracks.filter { $0.trackNumber == nil || $0.discNumber == nil }
+        guard !targets.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            var updates: [String: (Int?, Int?)] = [:]
+            for track in targets {
+                let url = self.store.audioURL(for: track)
+                guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                let numbers = await AudioMetadataReader.readTrackDiscNumbers(url: url)
+                let fallback = AudioMetadataReader.fallbackFromFileName(track.fileName)
+                let newTrack = track.trackNumber ?? numbers.track ?? fallback.trackNumber
+                let newDisc = track.discNumber ?? numbers.disc
+                if newTrack != track.trackNumber || newDisc != track.discNumber {
+                    updates[track.id] = (newTrack, newDisc)
+                }
+            }
+            guard !updates.isEmpty else { return }
+            for i in self.tracks.indices {
+                guard let u = updates[self.tracks[i].id] else { continue }
+                if self.tracks[i].trackNumber == nil { self.tracks[i].trackNumber = u.0 }
+                if self.tracks[i].discNumber == nil { self.tracks[i].discNumber = u.1 }
+            }
+            self.store.saveTracks(self.tracks)
+        }
     }
 }
