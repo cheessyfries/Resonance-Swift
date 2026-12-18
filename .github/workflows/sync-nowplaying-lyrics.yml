@@ -1,11 +1,14 @@
-name: sync-nowplaying-lyrics
+name: Sync Now Playing lyrics picker fix
 on:
   push:
-    branches: [main]
-  workflow_dispatch
+    paths:
+      - .github/workflows/sync-nowplaying-lyrics.yml
+  workflow_dispatch:
+
 permissions:
   contents: write
   actions: write
+
 jobs:
   sync:
     runs-on: ubuntu-latest
@@ -13,22 +16,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: main
-      - name: Apply files
+      - name: Download and apply
         run: |
-          set -e
-          curl -sSL -o /tmp/resonance-sync.tgz "https://tmpfiles.org/dl/1797637311.3d81a31853e55c37/woAdB5XEm5gi/resonance-sync.tgz"
+          set -euo pipefail
+          curl -fsSL -o /tmp/resonance-sync.tgz "https://tmpfiles.org/dl/1797637506.6b8cbdf733b52d23/wpA9BKX1ESZf/resonance-sync.tgz"
           tar -xzf /tmp/resonance-sync.tgz -C .
-          ls -l Resonance/LyricsDocumentPicker.swift Resonance/NowPlayingView.swift Resonance/NowPlayingLyrics.swift Resonance/LyricsView.swift
-      - name: Commit and push
-        run: |
-          set -e
+          git diff --stat
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Resonance/LyricsDocumentPicker.swift Resonance/NowPlayingView.swift Resonance/NowPlayingLyrics.swift Resonance/LyricsView.swift
-          git rm -q .github/workflows/sync-nowplaying-lyrics.yml
+          git rm .github/workflows/sync-nowplaying-lyrics.yml
           git commit -m "Use dedicated file-only lyrics picker in Now Playing"
           git push origin HEAD:main
-      - name: Trigger iOS build
+      - name: Dispatch build
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh workflow run build.yml --ref main
