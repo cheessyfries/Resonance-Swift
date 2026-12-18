@@ -4,16 +4,19 @@ import UniformTypeIdentifiers
 
 /// Content types, decoding and format detection shared by the lyrics import and editor flows.
 enum LyricsImportContent {
+    /// Lyric file types only: .xml, .txt, .ttml and .lrc. Never folders or generic items.
     static var types: [UTType] {
-        var result: [UTType] = []
+        var result: [UTType] = [.xml, .plainText, .text]
         func add(_ type: UTType?) {
             guard let type, !result.contains(type) else { return }
             result.append(type)
         }
-        add(UTType(filenameExtension: "lrc"))
-        add(UTType(filenameExtension: "ttml"))
-        add(.xml)
-        add(.plainText)
+        // Known lookup first, then a dynamic type that conforms to the base text type.
+        // Adding both conformance variants lets Files resolve unknown .ttml/.lrc files.
+        add(UTType(filenameExtension: "ttml") ?? UTType(filenameExtension: "ttml", conformingTo: .xml) ?? .xml)
+        add(UTType(filenameExtension: "ttml", conformingTo: .xml))
+        add(UTType(filenameExtension: "lrc") ?? UTType(filenameExtension: "lrc", conformingTo: .plainText) ?? .plainText)
+        add(UTType(filenameExtension: "lrc", conformingTo: .plainText))
         return result
     }
 
@@ -48,7 +51,7 @@ struct NowPlayingLyricsArea: View {
     @State private var parsed = ParsedLyrics()
     @State private var clock = LyricClock()
     @State private var showEditor = false
-    @State private var showImporter = false
+    @State private var showLyricsImporter = false
     @State private var editorText = ""
     @State private var importError: String?
 
@@ -91,6 +94,11 @@ struct NowPlayingLyricsArea: View {
                     .padding(.trailing, 12)
             }
         }
+        .overlay(alignment: .bottom) {
+            if let importError, !importError.isEmpty {
+                importErrorBanner(importError)
+            }
+        }
         .sheet(isPresented: $showEditor) {
             NowPlayingLyricsEditorSheet(
                 title: hasLyrics ? "Edit Lyrics" : "Add Lyrics",
@@ -100,7 +108,7 @@ struct NowPlayingLyricsArea: View {
             )
         }
         .fileImporter(
-            isPresented: $showImporter,
+            isPresented: $showLyricsImporter,
             allowedContentTypes: LyricsImportContent.types,
             allowsMultipleSelection: false
         ) { result in
@@ -199,13 +207,6 @@ struct NowPlayingLyricsArea: View {
                 .buttonStyle(.plain)
             }
             .padding(.top, 4)
-            if let importError, !importError.isEmpty {
-                Text(importError)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.red.opacity(0.9))
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 24)
-            }
             if model.isSearchingLyrics {
                 HStack(spacing: 6) {
                     ProgressView().tint(.white)
@@ -217,6 +218,26 @@ struct NowPlayingLyricsArea: View {
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func importErrorBanner(_ message: String) -> some View {
+        Text(message)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.red.opacity(0.28))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(Color.red.opacity(0.5), lineWidth: 1)
+                    )
+            )
+            .padding(.horizontal, 24)
+            .padding(.bottom, 12)
+            .allowsHitTesting(false)
     }
 
     // MARK: - Import and edit actions
@@ -239,7 +260,7 @@ struct NowPlayingLyricsArea: View {
 
     private func presentImporter() {
         importError = nil
-        showImporter = true
+        showLyricsImporter = true
     }
 
     private func handleImportResult(_ result: Result<[URL], Error>) {
