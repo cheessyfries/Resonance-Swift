@@ -6,6 +6,7 @@ struct NowPlayingView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
     @State private var showEQ = false
+    @State private var isShowingLyrics = false
 
     private var track: Track? { model.currentTrack }
 
@@ -65,42 +66,13 @@ struct NowPlayingView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 10)
 
-            Spacer(minLength: 6)
-
-            ArtworkView(artworkName: track.artworkName, cornerRadius: 26, symbolSize: 26, maxPixelSize: 1000)
-                .aspectRatio(1, contentMode: .fit)
-                .frame(maxWidth: 330)
-                .shadow(color: Color.black.opacity(0.6), radius: 26, y: 14)
-                .scaleEffect(player.isPlaying ? 1.0 : 0.95)
-                .animation(.spring(response: 0.45, dampingFraction: 0.8), value: player.isPlaying)
-                .padding(.horizontal, 36)
-
-            Spacer(minLength: 10)
-
-            VStack(spacing: 4) {
-                Text(track.title)
-                    .font(.system(size: 23, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text(track.artist)
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(1)
-                Text(track.album)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.4))
-                    .lineLimit(1)
-                Text(metadataLabel(for: track))
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.white.opacity(0.07)))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
-                    .padding(.top, 4)
+            if isShowingLyrics {
+                lyricsSection(track)
+                    .transition(.opacity)
+            } else {
+                artworkSection(track)
+                    .transition(.opacity)
             }
-            .padding(.horizontal, 24)
 
             PlaybackProgressSection()
                 .padding(.horizontal, 24)
@@ -121,11 +93,94 @@ struct NowPlayingView: View {
             utilityRow(track)
                 .padding(.horizontal, 30)
                 .padding(.top, 12)
-                .padding(.bottom, 8)
-
-            Spacer(minLength: 0)
+                .padding(.bottom, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func artworkSection(_ track: Track) -> some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 6)
+
+            ArtworkView(artworkName: track.artworkName, cornerRadius: 26, symbolSize: 26, maxPixelSize: 1000)
+                .aspectRatio(1, contentMode: .fit)
+                .frame(maxWidth: 330)
+                .shadow(color: Color.black.opacity(0.6), radius: 26, y: 14)
+                .scaleEffect(player.isPlaying ? 1.0 : 0.95)
+                .animation(.spring(response: 0.45, dampingFraction: 0.8), value: player.isPlaying)
+                .padding(.horizontal, 36)
+
+            Spacer(minLength: 10)
+
+            trackMetadata(track)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func trackMetadata(_ track: Track) -> some View {
+        VStack(spacing: 4) {
+            Text(track.title)
+                .font(.system(size: 23, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+            Text(track.artist)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(.white.opacity(0.65))
+                .lineLimit(1)
+            Text(track.album)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.white.opacity(0.4))
+                .lineLimit(1)
+            Text(metadataLabel(for: track))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.55))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(Capsule().fill(Color.white.opacity(0.07)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                .padding(.top, 4)
+        }
+        .padding(.horizontal, 24)
+    }
+
+    private func lyricsSection(_ track: Track) -> some View {
+        VStack(spacing: 0) {
+            compactTrackHeader(track)
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 6)
+            NowPlayingLyricsArea(track: track)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func compactTrackHeader(_ track: Track) -> some View {
+        HStack(spacing: 12) {
+            ArtworkView(artworkName: track.artworkName, cornerRadius: 12, symbolSize: 34, maxPixelSize: 200)
+                .frame(width: 48, height: 48)
+                .shadow(color: Color.black.opacity(0.4), radius: 8, y: 4)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title)
+                    .font(.system(size: 18, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(track.artist)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+                Text(metadataLabel(for: track))
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.white.opacity(0.07)))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+                    .padding(.top, 2)
+            }
+            Spacer(minLength: 4)
+        }
     }
 
     private var topBar: some View {
@@ -219,14 +274,23 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
 
             Button {
-                model.showingLyrics = true
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    isShowingLyrics.toggle()
+                }
             } label: {
                 Image(systemName: "text.quote")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.8))
+                    .foregroundStyle(isShowingLyrics ? Color.white : Color.white.opacity(0.8))
                     .frame(width: 40, height: 40)
+                    .background(
+                        Capsule().fill(isShowingLyrics ? Color.white.opacity(0.16) : Color.clear)
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(isShowingLyrics ? Color.white.opacity(0.28) : Color.clear, lineWidth: 1)
+                    )
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(isShowingLyrics ? "Hide lyrics" : "Show lyrics")
         }
     }
 
