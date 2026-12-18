@@ -136,7 +136,12 @@ struct LibraryView: View {
             .padding(.top, 14)
         }
         .scrollIndicators(.hidden)
-        .contentMargins(.bottom, 24, for: .scrollContent)
+        .contentMargins(.bottom, 160, for: .scrollContent)
+        .onScrollGeometryChange(for: CGFloat.self) { geometry in
+            geometry.contentOffset.y
+        } action: { oldValue, newValue in
+            model.handleBottomBarScroll(previousOffset: oldValue, currentOffset: newValue)
+        }
         .sheet(isPresented: $showFilePicker) {
             DocumentPickerRepresentable(contentTypes: audioPickerTypes, allowsMultipleSelection: true) { urls in
                 showFilePicker = false
@@ -173,22 +178,6 @@ struct LibraryView: View {
                     .foregroundStyle(.white.opacity(0.55))
             }
             Spacer()
-            if let current = model.currentTrack {
-                Button {
-                    model.openNowPlaying()
-                } label: {
-                    HStack(spacing: 8) {
-                        ArtworkView(artworkName: current.artworkName, cornerRadius: 8, symbolSize: 36)
-                            .frame(width: 32, height: 32)
-                        Image(systemName: player.isPlaying ? "waveform" : "play.fill")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                    }
-                    .padding(6)
-                    .background(Capsule().fill(Color.white.opacity(0.08)))
-                }
-                .buttonStyle(.plain)
-            }
         }
     }
 
