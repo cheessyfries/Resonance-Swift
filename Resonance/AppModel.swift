@@ -194,66 +194,93 @@ final class AppModel: ObservableObject {
     }
 
     /// Imports one folder chosen with the system folder picker.
-    /// Keeps security-scoped access open while files are copied into the app sandbox, then releases it.
+    /// Accepts the picked directory URL itself and does not require an audio extension on it.
+    /// Holds security-scoped access while files are copied into the app sandbox, then releases it.
     func importFolderURL(_ url: URL) {
-        guard url.startAccessingSecurityScopedResource() else {
+        let scopeStarted = url.startAccessingSecurityScopedResource()
+        let readable = FileManager.default.isReadableFile(atPath: url.path)
+        NSLog("[ImportFolder] start=%d readable=%d url=%@", scopeStarted ? 1 : 0, readable ? 1 : 0, url.absoluteString)
+        guard scopeStarted || readable else {
             finishImport(message: "Could not access that folder. Check Files permissions and try again.")
             return
         }
         isImporting = true
         importStatus = "Scanning folder…"
 
-        Task {
-            defer { url.stopAccessingSecurityScopedResource() }
-
-            let fm = FileManager.default
-            guard let enumerator = fm.enumerator(
-                at: url,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            ) else {
-                await MainActor.run {
-                    self.finishImport(message: "Could not read the selected folder.")
-                }
+        Task { [weak self] in
+            guard let self else {
+                if scopeStarted { url.stopAccessingSecurityScopedResource() }
                 return
             }
+            defer {
+                if scopeStarted { url.stopAccessingSecurityScopedResource() }
+            }
+
+            let fm = FileManager.default
+            var isDirFlag: ObjCBool = false
+            let exists = fm.fileExists(atPath: url.path, isDirectory: &isDirFlag)
+            let isDirectory = url.hasDirectoryPath || (exists && isDirFlag.boolValue)
+            NSLog("[ImportFolder] exists=%d isDirectory=%d", exists ? 1 : 0, isDirectory ? 1 : 0)
 
             var files: [URL] = []
             var seen = Set<String>()
             var audioCount = 0
-            for case let fileURL as URL in enumerator {
+
+            func consider(_ fileURL: URL) {
                 let ext = fileURL.pathExtension.lowercased()
                 let path = fileURL.standardizedFileURL.path
+                guard seen.insert(path).inserted else { return }
                 if LibraryStore.supportedExtensions.contains(ext) {
-                    if seen.insert(path).inserted {
-                        files.append(fileURL)
-                        audioCount += 1
-                    }
+                    files.append(fileURL)
+                    audioCount += 1
                 } else if LibraryStore.lyricExtensions.contains(ext) {
-                    if seen.insert(path).inserted {
-                        files.append(fileURL)
-                    }
+                    files.append(fileURL)
                 }
             }
 
+            if isDirectory {
+                guard let enumerator = fm.enumerator(
+                    at: url,
+                    includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey],
+                    options: [.skipsHiddenFiles]
+                ) else {
+                    NSLog("[ImportFolder] enumerator failed for %@", url.lastPathComponent)
+                    await MainActor.run {
+                        self.finishImport(message: "Could not read the selected folder.")
+                    }
+                    return
+                }
+                for case let fileURL as URL in enumerator {
+                    let values = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
+                    if values?.isDirectory == true { continue }
+                    consider(fileURL)
+                }
+            } else {
+                // The picked URL is a single file, not a directory. Accept it if it is audio or lyrics.
+                consider(url)
+            }
+
             if audioCount == 0 {
+                NSLog("[ImportFolder] no supported audio in %@ (files=%d)", url.lastPathComponent, files.count)
                 await MainActor.run {
                     self.finishImport(message: "No supported audio files found in that folder.")
                 }
                 return
             }
 
+            NSLog("[ImportFolder] importing %d audio and %d lyric files", audioCount, files.count - audioCount)
             let added = await self.store.importAudioFiles(files) { [weak self] msg in
                 DispatchQueue.main.async { self?.importStatus = msg }
             }
 
             await MainActor.run {
                 if added.isEmpty {
+                    NSLog("[ImportFolder] importAudioFiles returned no tracks")
                     self.finishImport(message: "Could not import audio files from that folder.")
                 } else {
                     self.tracks.insert(contentsOf: added, at: 0)
                     self.store.saveTracks(self.tracks)
-                    self.finishImport(message: "Saved \(added.count) \(added.count == 1 ? "song" : "songs") offline")
+                    self.finishImport(message: "Imported \(added.count) \(added.count == 1 ? "song" : "songs") from folder")
                 }
             }
         }
