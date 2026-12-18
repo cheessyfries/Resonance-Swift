@@ -104,9 +104,9 @@ struct LibraryView: View {
             }
             .padding(.horizontal, 20)
             .padding(.top, 14)
-            .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .sheet(isPresented: $showFilePicker) {
             DocumentPickerRepresentable(contentTypes: audioPickerTypes, allowsMultipleSelection: true) { urls in
                 showFilePicker = false
@@ -117,11 +117,13 @@ struct LibraryView: View {
         .fileImporter(
             isPresented: $showFolderPicker,
             allowedContentTypes: [.folder],
-            allowsMultipleSelection: true
+            allowsMultipleSelection: false
         ) { result in
             switch result {
             case .success(let urls):
-                model.importFolderURLs(urls)
+                if let folder = urls.first {
+                    model.importFolderURL(folder)
+                }
             case .failure(let error):
                 let ns = error as NSError
                 if ns.code != NSUserCancelledError && !(error is CancellationError) {
