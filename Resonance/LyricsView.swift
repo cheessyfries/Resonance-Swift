@@ -75,6 +75,7 @@ struct LyricsView: View {
 
     @State private var parsed = ParsedLyrics()
     @State private var activeLineIndex = 0
+    @State private var activeLineIndices: Set<Int> = []
     @State private var userScrolledRecently = false
     @State private var lastUserScrollAt = Date.distantPast
     @State private var showSearchSheet = false
@@ -207,8 +208,10 @@ struct LyricsView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11.5, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(.white.opacity(0.8))
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 5)
                 .background(Capsule().fill(Color.white.opacity(0.09)))
         }
@@ -287,6 +290,8 @@ struct LyricsView: View {
                             Text("Sync to playback")
                         }
                         .font(.system(size: 12.5, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                         .foregroundStyle(.black)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 9)
@@ -335,7 +340,7 @@ struct LyricsView: View {
             Spacer()
             if model.isSearchingLyrics {
                 ProgressView().tint(.white)
-                Text(model.onlineStatusMessage ?? "Searching Paxsenix, BetterLyrics & LRCLIB\u{2026}")
+                Text(model.onlineStatusMessage ?? "Searching Paxsenix, BetterLyrics & LRCLIB…")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.65))
                     .multilineTextAlignment(.center)
@@ -396,8 +401,9 @@ struct LyricsView: View {
 
     @ViewBuilder
     private func lyricLineView(_ line: LyricLine, index: Int) -> some View {
-        let isActive = index == activeLineIndex
-        let isPast = index < activeLineIndex
+        let isActive = activeLineIndices.contains(index)
+        let lineEnd = effectiveEndTime(for: line, at: index, in: syncedLines)
+        let isPast = !isActive && lyricTime > lineEnd
         let words = line.words ?? []
         let lineFont = Font.system(size: 27, weight: .bold)
 
@@ -472,17 +478,44 @@ struct LyricsView: View {
         parsed = LyricsParser.detectAndParseLyrics(raw, audioDurationSec: dur)
         if let synced = parsed.syncedLyrics, !synced.isEmpty {
             activeLineIndex = lineIndex(for: synced, at: lyricTime)
+            updateActiveLines()
         } else {
             activeLineIndex = 0
+            activeLineIndices = []
         }
     }
 
     private func updateActiveLine() {
         guard let synced = parsed.syncedLyrics, !synced.isEmpty else { return }
+        updateActiveLines()
         let idx = lineIndex(for: synced, at: lyricTime)
         if idx != activeLineIndex {
             activeLineIndex = idx
         }
+    }
+
+    /// Marks every line whose time window contains the current time, so overlapping lines stay lit together.
+    private func updateActiveLines() {
+        guard let synced = parsed.syncedLyrics, !synced.isEmpty else { return }
+        let t = lyricTime
+        var active = Set<Int>()
+        for (i, line) in synced.enumerated() {
+            let end = effectiveEndTime(for: line, at: i, in: synced)
+            if t >= line.startTime - 0.02 && t <= end + 0.02 {
+                active.insert(i)
+            }
+        }
+        if active != activeLineIndices {
+            activeLineIndices = active
+        }
+    }
+
+    private func effectiveEndTime(for line: LyricLine, at index: Int, in lines: [LyricLine]) -> Double {
+        if let e = line.endTime, e.isFinite, e > line.startTime { return e }
+        if index + 1 < lines.count, lines[index + 1].startTime > line.startTime {
+            return lines[index + 1].startTime
+        }
+        return line.startTime + 6.0
     }
 
     private func lineIndex(for lines: [LyricLine], at time: Double) -> Int {
