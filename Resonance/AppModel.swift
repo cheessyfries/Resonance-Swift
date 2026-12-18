@@ -193,60 +193,45 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Imports one or more folders chosen with the system folder picker.
-    /// Holds security-scoped access while enumerating and copying files, then releases it.
-    func importFolderURLs(_ urls: [URL]) {
-        guard !urls.isEmpty else { return }
+    /// Imports one folder chosen with the system folder picker.
+    /// Keeps security-scoped access open while files are copied into the app sandbox, then releases it.
+    func importFolderURL(_ url: URL) {
+        guard url.startAccessingSecurityScopedResource() else {
+            finishImport(message: "Could not access that folder. Check Files permissions and try again.")
+            return
+        }
         isImporting = true
         importStatus = "Scanning folder…"
 
         Task {
-            var scoped: [(URL, Bool)] = []
-            for url in urls {
-                scoped.append((url, url.startAccessingSecurityScopedResource()))
-            }
-            defer {
-                for (url, didStart) in scoped where didStart {
-                    url.stopAccessingSecurityScopedResource()
-                }
-            }
+            defer { url.stopAccessingSecurityScopedResource() }
 
             let fm = FileManager.default
+            guard let enumerator = fm.enumerator(
+                at: url,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else {
+                await MainActor.run {
+                    self.finishImport(message: "Could not read the selected folder.")
+                }
+                return
+            }
+
             var files: [URL] = []
             var seen = Set<String>()
             var audioCount = 0
-
-            for (root, _) in scoped {
-                var isDir: ObjCBool = false
-                guard fm.fileExists(atPath: root.path, isDirectory: &isDir) else { continue }
-                if isDir.boolValue {
-                    guard let enumerator = fm.enumerator(
-                        at: root,
-                        includingPropertiesForKeys: [.isRegularFileKey],
-                        options: [.skipsHiddenFiles]
-                    ) else { continue }
-                    for case let fileURL as URL in enumerator {
-                        let ext = fileURL.pathExtension.lowercased()
-                        let path = fileURL.standardizedFileURL.path
-                        if LibraryStore.supportedExtensions.contains(ext) {
-                            if seen.insert(path).inserted {
-                                files.append(fileURL)
-                                audioCount += 1
-                            }
-                        } else if LibraryStore.lyricExtensions.contains(ext) {
-                            if seen.insert(path).inserted {
-                                files.append(fileURL)
-                            }
-                        }
-                    }
-                } else {
-                    let ext = root.pathExtension.lowercased()
-                    let path = root.standardizedFileURL.path
-                    if LibraryStore.supportedExtensions.contains(ext), seen.insert(path).inserted {
-                        files.append(root)
+            for case let fileURL as URL in enumerator {
+                let ext = fileURL.pathExtension.lowercased()
+                let path = fileURL.standardizedFileURL.path
+                if LibraryStore.supportedExtensions.contains(ext) {
+                    if seen.insert(path).inserted {
+                        files.append(fileURL)
                         audioCount += 1
-                    } else if LibraryStore.lyricExtensions.contains(ext), seen.insert(path).inserted {
-                        files.append(root)
+                    }
+                } else if LibraryStore.lyricExtensions.contains(ext) {
+                    if seen.insert(path).inserted {
+                        files.append(fileURL)
                     }
                 }
             }
@@ -281,7 +266,7 @@ final class AppModel: ObservableObject {
     private func finishImport(message: String) {
         isImporting = false
         importStatus = message
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
             if self?.importStatus == message { self?.importStatus = nil }
         }
     }
