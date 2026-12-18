@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import Combine
-import UniformTypeIdentifiers
 
 // MARK: - Centered wrapping layout for karaoke words
 
@@ -58,14 +57,6 @@ struct FlowLayout: Layout {
             y += row.height + spacing
         }
     }
-}
-
-private var lyricPickerTypes: [UTType] {
-    var types: [UTType] = [.plainText, .xml, .data]
-    for ext in ["lrc", "ttml"] {
-        if let t = UTType(filenameExtension: ext), !types.contains(t) { types.append(t) }
-    }
-    return types
 }
 
 // MARK: - Lyrics view
@@ -418,26 +409,36 @@ struct LyricsView: View {
     // MARK: Import lyrics file
 
     private var importPicker: some View {
-        DocumentPickerRepresentable(contentTypes: lyricPickerTypes, allowsMultipleSelection: false) { urls in
-            showImportPicker = false
-            guard let url = urls.first, let id = trackId else { return }
-            let didStart = url.startAccessingSecurityScopedResource()
-            defer { if didStart { url.stopAccessingSecurityScopedResource() } }
-            guard let data = try? Data(contentsOf: url) else { return }
-            guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) ?? String(data: data, encoding: .isoLatin1) else { return }
-            let clean = text.replacingOccurrences(of: "\u{FEFF}", with: "")
-            let ext = url.pathExtension.lowercased()
-            let source: LyricsSource
-            if ext == "ttml" || LyricsParser.isTtmlText(clean) {
-                source = .ttml
-            } else if LyricsParser.parseLrc(clean).count >= 2 {
-                source = .lrc
-            } else {
-                source = .manual
-            }
-            model.saveLyrics(trackId: id, lyricsRaw: clean, source: source)
-        }
+        LyricsDocumentPicker(
+            onPick: { picked in
+                showImportPicker = false
+                applyPickedLyricsFile(picked)
+            },
+            onCancel: { showImportPicker = false }
+        )
         .ignoresSafeArea()
+    }
+
+    private func applyPickedLyricsFile(_ picked: PickedLyricsFile) {
+        guard let id = trackId else { return }
+        if let errorMessage = picked.errorMessage, !errorMessage.isEmpty {
+            model.onlineStatusMessage = errorMessage
+            return
+        }
+        guard let text = picked.text else { return }
+        let clean = text.replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let ext = picked.url.pathExtension.lowercased()
+        let source: LyricsSource
+        if ext == "ttml" || LyricsParser.isTtmlText(clean) {
+            source = .ttml
+        } else if LyricsParser.parseLrc(clean).count >= 2 {
+            source = .lrc
+        } else {
+            source = .manual
+        }
+        model.saveLyrics(trackId: id, lyricsRaw: clean, source: source)
     }
 }
 

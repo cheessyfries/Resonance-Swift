@@ -7,6 +7,8 @@ struct NowPlayingView: View {
     @EnvironmentObject private var player: PlayerEngine
     @State private var showEQ = false
     @State private var isShowingLyrics = false
+    @State private var isShowingLyricsFilePicker = false
+    @State private var lyricsImportError: String?
 
     private var track: Track? { model.currentTrack }
 
@@ -34,6 +36,55 @@ struct NowPlayingView: View {
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.ultraThinMaterial)
         }
+        .sheet(isPresented: $isShowingLyricsFilePicker) {
+            LyricsDocumentPicker(
+                onPick: { picked in
+                    isShowingLyricsFilePicker = false
+                    importLyricsFile(picked)
+                },
+                onCancel: {
+                    isShowingLyricsFilePicker = false
+                }
+            )
+            .ignoresSafeArea()
+        }
+    }
+
+    // MARK: Lyrics file import
+
+    private func presentLyricsImporter() {
+        lyricsImportError = nil
+        isShowingLyricsFilePicker = true
+    }
+
+    private func importLyricsFile(_ picked: PickedLyricsFile) {
+        guard let track = model.currentTrack else { return }
+        let fileName = picked.url.lastPathComponent
+        if let errorMessage = picked.errorMessage, !errorMessage.isEmpty {
+            lyricsImportError = errorMessage
+            return
+        }
+        guard let decoded = picked.text else {
+            lyricsImportError = "Could not read lyrics from \(fileName)."
+            return
+        }
+        let clean = decoded.replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else {
+            lyricsImportError = "\(fileName) has no lyrics text."
+            return
+        }
+        let parseDuration: Double? = (player.currentTrackId == track.id && player.duration > 0)
+            ? player.duration
+            : (track.duration > 0 ? track.duration : nil)
+        let parsedResult = LyricsParser.detectAndParseLyrics(clean, audioDurationSec: parseDuration)
+        guard let raw = parsedResult.lyricsRaw, !raw.isEmpty else {
+            lyricsImportError = "Could not parse lyrics from \(fileName)."
+            return
+        }
+        let source = LyricsImportContent.source(for: clean, fileExtension: picked.url.pathExtension)
+        model.saveLyrics(trackId: track.id, lyricsRaw: raw, source: source)
+        lyricsImportError = nil
     }
 
     /// Non-blocking fallback for a swipe from the left edge (to the right).
@@ -150,8 +201,12 @@ struct NowPlayingView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
                 .padding(.bottom, 6)
-            NowPlayingLyricsArea(track: track)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            NowPlayingLyricsArea(
+                track: track,
+                importError: $lyricsImportError,
+                onImportLyricsFile: presentLyricsImporter
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

@@ -1,20 +1,8 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 
-/// Content types, decoding and format detection shared by the lyrics import and editor flows.
+/// Decoding and format detection shared by the lyrics import and editor flows.
 enum LyricsImportContent {
-    /// Lyric file types only: .xml, .txt, .ttml and .lrc. Never folders or generic items.
-    static var types: [UTType] {
-        [
-            .xml,
-            .plainText,
-            .text,
-            UTType(filenameExtension: "ttml") ?? .xml,
-            UTType(filenameExtension: "lrc") ?? .plainText
-        ]
-    }
-
     static func decodeText(_ data: Data) -> String? {
         let bytes = [UInt8](data.prefix(2))
         if bytes.count >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
@@ -42,14 +30,14 @@ struct NowPlayingLyricsArea: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
     let track: Track
+    @Binding var importError: String?
+    var onImportLyricsFile: () -> Void = {}
 
     @State private var parsed = ParsedLyrics()
     @State private var clock = LyricClock()
     @State private var showEditor = false
-    @State private var showLyricsImporter = false
     @State private var showLyricsSearch = false
     @State private var editorText = ""
-    @State private var importError: String?
 
     private var rawLyrics: String? { track.lyricsRaw }
     private var hasLyrics: Bool {
@@ -103,15 +91,6 @@ struct NowPlayingLyricsArea: View {
                 onCancel: { showEditor = false }
             )
         }
-        .sheet(isPresented: $showLyricsImporter) {
-            LyricsFilePickerRepresentable(contentTypes: LyricsImportContent.types) { url in
-                showLyricsImporter = false
-                if let url {
-                    importLyricsFile(at: url)
-                }
-            }
-            .ignoresSafeArea()
-        }
         .sheet(isPresented: $showLyricsSearch) {
             NowPlayingLyricsSearchSheet(track: track) {
                 clock.reset(to: player.currentTime)
@@ -148,7 +127,7 @@ struct NowPlayingLyricsArea: View {
                 Label("Search Lyrics", systemImage: "magnifyingglass")
             }
             Button {
-                presentImporter()
+                onImportLyricsFile()
             } label: {
                 Label("Import Lyrics File", systemImage: "doc.badge.plus")
             }
@@ -205,7 +184,7 @@ struct NowPlayingLyricsArea: View {
                 .padding(.horizontal, 24)
             VStack(spacing: 10) {
                 Button {
-                    presentImporter()
+                    onImportLyricsFile()
                 } label: {
                     PrimaryButtonLabel(title: "Import Lyrics File", systemImage: "doc.badge.plus")
                 }
@@ -275,47 +254,9 @@ struct NowPlayingLyricsArea: View {
         reparse()
     }
 
-    private func presentImporter() {
-        importError = nil
-        showLyricsImporter = true
-    }
-
     private func openLyricsSearch() {
         importError = nil
         showLyricsSearch = true
-    }
-
-    private func importLyricsFile(at url: URL) {
-        let didStart = url.startAccessingSecurityScopedResource()
-        defer { if didStart { url.stopAccessingSecurityScopedResource() } }
-        do {
-            let data = try Data(contentsOf: url)
-            guard let decoded = LyricsImportContent.decodeText(data) else {
-                importError = "Could not read lyrics from \(url.lastPathComponent)."
-                return
-            }
-            let clean = decoded.replacingOccurrences(of: "\u{FEFF}", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !clean.isEmpty else {
-                importError = "\(url.lastPathComponent) has no lyrics text."
-                return
-            }
-            let parseDuration: Double? = (player.currentTrackId == track.id && player.duration > 0)
-                ? player.duration
-                : (track.duration > 0 ? track.duration : nil)
-            let parsedResult = LyricsParser.detectAndParseLyrics(clean, audioDurationSec: parseDuration)
-            guard let raw = parsedResult.lyricsRaw, !raw.isEmpty else {
-                importError = "Could not parse lyrics from \(url.lastPathComponent)."
-                return
-            }
-            let source = LyricsImportContent.source(for: clean, fileExtension: url.pathExtension)
-            model.saveLyrics(trackId: track.id, lyricsRaw: raw, source: source)
-            importError = nil
-            clock.reset(to: player.currentTime)
-            reparse()
-        } catch {
-            importError = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
-        }
     }
 
     private func splitPlainLines(_ text: String) -> [String] {
@@ -335,44 +276,6 @@ struct NowPlayingLyricsArea: View {
             ? player.duration
             : (track.duration > 0 ? track.duration : nil)
         parsed = LyricsParser.detectAndParseLyrics(raw, audioDurationSec: dur)
-    }
-}
-
-// MARK: - Dedicated lyrics file picker
-
-/// File-mode document picker for lyric files only. It never allows folders or generic items.
-private struct LyricsFilePickerRepresentable: UIViewControllerRepresentable {
-    var contentTypes: [UTType]
-    var onPicked: (URL?) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onPicked: onPicked)
-    }
-
-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: contentTypes, asCopy: false)
-        picker.allowsMultipleSelection = false
-        picker.delegate = context.coordinator
-        picker.modalPresentationStyle = .fullScreen
-        return picker
-    }
-
-    func updateUIViewController(_ uiViewController: UIDocumentPickerViewController, context: Context) {}
-
-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
-        let onPicked: (URL?) -> Void
-
-        init(onPicked: @escaping (URL?) -> Void) {
-            self.onPicked = onPicked
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            onPicked(urls.first)
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            onPicked(nil)
-        }
     }
 }
 
