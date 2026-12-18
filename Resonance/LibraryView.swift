@@ -83,23 +83,53 @@ struct LibraryView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            LazyVStack(alignment: .leading, spacing: 8) {
                 header
+                    .padding(.bottom, 12)
                 importRow
                 if model.isImporting {
                     importingBanner
+                        .padding(.top, 4)
                 }
                 searchField
+                    .padding(.top, 4)
+                    .padding(.bottom, 12)
 
                 let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 if !trimmedQuery.isEmpty {
-                    searchSection
+                    SectionTitle(title: "Results", subtitle: "\(searchResults.count)")
+                    if searchResults.isEmpty {
+                        Text("No songs match “\(query)”.")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.white.opacity(0.55))
+                            .padding(.vertical, 20)
+                    } else {
+                        let ids = searchResults.map { $0.id }
+                        ForEach(searchResults) { track in
+                            TrackRow(track: track, queueIds: ids)
+                        }
+                    }
                 } else if model.tracks.isEmpty {
                     emptyState
                 } else {
-                    if !albums.isEmpty { albumRack }
-                    if !recentTracks.isEmpty { recentSection }
-                    allSongsSection
+                    if !albums.isEmpty {
+                        albumRack
+                            .padding(.bottom, 8)
+                    }
+                    if !recentTracks.isEmpty {
+                        SectionTitle(title: "Recently Played", subtitle: "\(recentTracks.count)")
+                            .padding(.top, 4)
+                        let ids = recentTracks.map { $0.id }
+                        ForEach(recentTracks) { track in
+                            TrackRow(track: track, queueIds: ids)
+                        }
+                    }
+                    SectionTitle(title: "All Songs", subtitle: "\(allSongs.count)")
+                        .padding(.top, 12)
+                    let songIds = allSongs.map { $0.id }
+                    ForEach(allSongs) { track in
+                        TrackRow(track: track, queueIds: songIds)
+                    }
                 }
             }
             .padding(.horizontal, 20)
@@ -145,7 +175,7 @@ struct LibraryView: View {
             Spacer()
             if let current = model.currentTrack {
                 Button {
-                    model.activeTab = .playing
+                    model.openNowPlaying()
                 } label: {
                     HStack(spacing: 8) {
                         ArtworkView(artworkName: current.artworkName, cornerRadius: 8, symbolSize: 36)
@@ -229,23 +259,6 @@ struct LibraryView: View {
 
     // MARK: Sections
 
-    private var searchSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(title: "Results", subtitle: "\(searchResults.count)")
-            if searchResults.isEmpty {
-                Text("No songs match “\(query)”.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(.white.opacity(0.55))
-                    .padding(.vertical, 20)
-            } else {
-                let ids = searchResults.map { $0.id }
-                ForEach(searchResults) { track in
-                    TrackRow(track: track, queueIds: ids)
-                }
-            }
-        }
-    }
-
     private var albumRack: some View {
         VStack(alignment: .leading, spacing: 10) {
             SectionTitle(title: "Albums", subtitle: "Swipe the rack")
@@ -279,26 +292,6 @@ struct LibraryView: View {
             .scrollPosition(id: $rackPosition, anchor: .center)
             .scrollClipDisabled()
             .padding(.horizontal, -20)
-        }
-    }
-
-    private var recentSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(title: "Recently Played", subtitle: "\(recentTracks.count)")
-            let ids = recentTracks.map { $0.id }
-            ForEach(recentTracks) { track in
-                TrackRow(track: track, queueIds: ids)
-            }
-        }
-    }
-
-    private var allSongsSection: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(title: "All Songs", subtitle: "\(allSongs.count)")
-            let ids = allSongs.map { $0.id }
-            ForEach(allSongs) { track in
-                TrackRow(track: track, queueIds: ids)
-            }
         }
     }
 
@@ -362,7 +355,7 @@ struct AlbumCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ArtworkView(artworkName: album.artworkName, cornerRadius: 20, symbolSize: 30)
+            ArtworkView(artworkName: album.artworkName, cornerRadius: 20, symbolSize: 30, maxPixelSize: 512)
                 .frame(width: 184, height: 184)
                 .shadow(color: Color.black.opacity(0.55), radius: 16, y: 10)
             Text(album.name)
@@ -396,9 +389,9 @@ struct AlbumDetailView: View {
             AppBackground()
             if let album {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 18) {
+                    LazyVStack(alignment: .leading, spacing: 14) {
                         HStack(alignment: .top, spacing: 16) {
-                            ArtworkView(artworkName: album.artworkName, cornerRadius: 18, symbolSize: 34)
+                            ArtworkView(artworkName: album.artworkName, cornerRadius: 18, symbolSize: 34, maxPixelSize: 400)
                                 .frame(width: 128, height: 128)
                                 .shadow(color: Color.black.opacity(0.5), radius: 14, y: 8)
                             VStack(alignment: .leading, spacing: 6) {

@@ -1,6 +1,7 @@
 import Foundation
 import AVFoundation
 import UIKit
+import ImageIO
 
 struct AudioFileMetadata {
     var title: String?
@@ -187,6 +188,7 @@ final class LibraryStore {
     let audioDir: URL
     let artworkDir: URL
     private let imageCache = NSCache<NSString, UIImage>()
+    private let thumbnailCache = NSCache<NSString, UIImage>()
 
     private init() {
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -213,6 +215,27 @@ final class LibraryStore {
         let url = artworkDir.appendingPathComponent(name)
         guard let image = UIImage(contentsOfFile: url.path) else { return nil }
         imageCache.setObject(image, forKey: name as NSString)
+        return image
+    }
+
+    /// Returns a downsampled, cached artwork image for lists and small UI.
+    /// Uses ImageIO so full-resolution covers are never decoded on the scroll path.
+    func artworkThumbnail(named name: String?, maxPixelSize: CGFloat = 160) -> UIImage? {
+        guard let name, !name.isEmpty else { return nil }
+        let pixelSize = max(32, maxPixelSize.rounded())
+        let key = "\(name)@\(Int(pixelSize))" as NSString
+        if let cached = thumbnailCache.object(forKey: key) { return cached }
+        let url = artworkDir.appendingPathComponent(name)
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: pixelSize,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        let image = UIImage(cgImage: cgImage)
+        thumbnailCache.setObject(image, forKey: key)
         return image
     }
 
@@ -388,6 +411,7 @@ final class LibraryStore {
         if let name = track.artworkName {
             try? fm.removeItem(at: artworkDir.appendingPathComponent(name))
             imageCache.removeObject(forKey: name as NSString)
+            thumbnailCache.removeAllObjects()
         }
     }
 
@@ -397,5 +421,6 @@ final class LibraryStore {
         try? fm.createDirectory(at: audioDir, withIntermediateDirectories: true)
         try? fm.createDirectory(at: artworkDir, withIntermediateDirectories: true)
         imageCache.removeAllObjects()
+        thumbnailCache.removeAllObjects()
     }
 }
