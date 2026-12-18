@@ -58,11 +58,6 @@ struct FavoritesView: View {
             .padding(.top, 14)
         }
         .scrollIndicators(.hidden)
-        .contentMargins(.bottom, 160, for: .scrollContent)
-        .onScrollGeometryChange(for: CGFloat.self) { geometry in
-            geometry.contentOffset.y
-        } action: { oldValue, newValue in
-            model.handleBottomBarScroll(previousOffset: oldValue, currentOffset: newValue)
-        }
+        .contentMargins(.bottom, 24, for: .scrollContent)
     }
 }
