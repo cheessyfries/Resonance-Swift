@@ -146,9 +146,9 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 20)
             .padding(.top, 14)
-            .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        .contentMargins(.bottom, 24, for: .scrollContent)
         .safeAreaPadding(.top, 8)
         .confirmationDialog("Clear the entire library?", isPresented: $showClearConfirm, titleVisibility: .visible) {
             Button("Clear Library", role: .destructive) {

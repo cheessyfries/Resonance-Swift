@@ -56,8 +56,8 @@ struct FavoritesView: View {
             }
             .padding(.horizontal, 20)
             .padding(.top, 14)
-            .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        .contentMargins(.bottom, 24, for: .scrollContent)
     }
 }
