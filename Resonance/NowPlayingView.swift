@@ -1,12 +1,11 @@
 import SwiftUI
+import Combine
 import AVKit
 
 struct NowPlayingView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
     @State private var showEQ = false
-    @State private var isScrubbing = false
-    @State private var scrubValue: Double = 0
 
     private var track: Track? { model.currentTrack }
 
@@ -27,10 +26,6 @@ struct NowPlayingView: View {
         }
     }
 
-    private var displayedTime: Double {
-        isScrubbing ? scrubValue : player.currentTime
-    }
-
     private func metadataLabel(for track: Track) -> String {
         let ext = track.fileExtension
         let format = ext.isEmpty ? track.format.uppercased() : ext.uppercased()
@@ -38,16 +33,6 @@ struct NowPlayingView: View {
             return "\(format) • \(track.bitrateKbps) kbps"
         }
         return format
-    }
-
-    private var timeBinding: Binding<Double> {
-        Binding(
-            get: { isScrubbing ? scrubValue : player.currentTime },
-            set: { newValue in
-                isScrubbing = true
-                scrubValue = newValue
-            }
-        )
     }
 
     // MARK: Player
@@ -60,7 +45,7 @@ struct NowPlayingView: View {
 
             Spacer(minLength: 6)
 
-            ArtworkView(artworkName: track.artworkName, cornerRadius: 26, symbolSize: 26)
+            ArtworkView(artworkName: track.artworkName, cornerRadius: 26, symbolSize: 26, maxPixelSize: 1000)
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: 330)
                 .shadow(color: Color.black.opacity(0.6), radius: 26, y: 14)
@@ -95,7 +80,7 @@ struct NowPlayingView: View {
             }
             .padding(.horizontal, 24)
 
-            progressSection
+            PlaybackProgressSection()
                 .padding(.horizontal, 24)
                 .padding(.top, 12)
 
@@ -122,6 +107,17 @@ struct NowPlayingView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
+            Button {
+                model.closeNowPlaying()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 34, height: 34)
+                    .background(Circle().fill(Color.white.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Back")
             VStack(alignment: .leading, spacing: 1) {
                 Text("NOW PLAYING")
                     .font(.system(size: 10.5, weight: .bold))
@@ -148,29 +144,6 @@ struct NowPlayingView: View {
                     .background(Circle().fill(Color.white.opacity(0.07)))
             }
             .buttonStyle(.plain)
-        }
-    }
-
-    private var progressSection: some View {
-        VStack(spacing: 4) {
-            Slider(
-                value: timeBinding,
-                in: 0...max(player.duration, 0.5),
-                onEditingChanged: { editing in
-                    if !editing {
-                        player.seek(to: scrubValue)
-                        isScrubbing = false
-                    }
-                }
-            )
-            .tint(.white)
-            HStack {
-                Text(formatTime(displayedTime))
-                Spacer()
-                Text(formatTime(player.duration))
-            }
-            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.5))
         }
     }
 
@@ -309,6 +282,7 @@ struct NowPlayingView: View {
                 .foregroundStyle(.white.opacity(0.55))
                 .multilineTextAlignment(.center)
             Button {
+                model.closeNowPlaying()
                 model.activeTab = .library
             } label: {
                 SecondaryButtonLabel(title: "Open Library", systemImage: "books.vertical")
@@ -318,6 +292,59 @@ struct NowPlayingView: View {
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Playback progress
+
+/// Isolated progress scrubber. Only this small view observes the high-frequency
+/// time publisher, so the rest of Now Playing does not re-render every frame.
+private struct PlaybackProgressSection: View {
+    @EnvironmentObject private var player: PlayerEngine
+    @State private var isScrubbing = false
+    @State private var scrubValue: Double = 0
+    @State private var currentTime: Double = 0
+
+    private var displayedTime: Double {
+        isScrubbing ? scrubValue : currentTime
+    }
+
+    private var timeBinding: Binding<Double> {
+        Binding(
+            get: { isScrubbing ? scrubValue : currentTime },
+            set: { newValue in
+                isScrubbing = true
+                scrubValue = newValue
+            }
+        )
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Slider(
+                value: timeBinding,
+                in: 0...max(player.duration, 0.5),
+                onEditingChanged: { editing in
+                    if !editing {
+                        player.seek(to: scrubValue)
+                        currentTime = scrubValue
+                        isScrubbing = false
+                    }
+                }
+            )
+            .tint(.white)
+            HStack {
+                Text(formatTime(displayedTime))
+                Spacer()
+                Text(formatTime(player.duration))
+            }
+            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+            .foregroundStyle(.white.opacity(0.5))
+        }
+        .onAppear { currentTime = player.currentTime }
+        .onReceive(player.timePublisher) { newValue in
+            if !isScrubbing { currentTime = newValue }
+        }
     }
 }
 
