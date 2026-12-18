@@ -14,6 +14,7 @@ struct AudioFileMetadata {
     var artworkData: Data?
     var sampleRate: Int?
     var bitDepth: Int?
+    var bitrateKbps: Int?
 }
 
 enum AudioMetadataReader {
@@ -25,6 +26,18 @@ enum AudioMetadataReader {
         if let d = try? await asset.load(.duration) {
             let s = CMTimeGetSeconds(d)
             if s.isFinite && s > 0 { meta.duration = s }
+        }
+
+        if let audioTracks = try? await asset.loadTracks(withMediaType: .audio) {
+            for audioTrack in audioTracks {
+                if let rate = try? await audioTrack.load(.estimatedDataRate), rate.isFinite, rate > 0 {
+                    let kbps = Int((rate / 1000.0).rounded())
+                    if kbps > 0 {
+                        meta.bitrateKbps = kbps
+                        break
+                    }
+                }
+            }
         }
 
         if let items = try? await asset.load(.metadata) {
@@ -333,7 +346,9 @@ final class LibraryStore {
         }
 
         let bitrate: Int
-        if meta.duration > 0 {
+        if let estimated = meta.bitrateKbps, estimated > 0 {
+            bitrate = estimated
+        } else if meta.duration > 0 {
             bitrate = Int((Double(fileSize) * 8 / meta.duration / 1000).rounded())
         } else {
             bitrate = 0
@@ -349,7 +364,7 @@ final class LibraryStore {
             trackNumber: meta.trackNumber,
             discNumber: meta.discNumber,
             duration: meta.duration,
-            format: ext.uppercased(),
+            format: url.pathExtension.uppercased(),
             bitrateKbps: bitrate,
             sampleRate: meta.sampleRate,
             bitDepth: meta.bitDepth,
