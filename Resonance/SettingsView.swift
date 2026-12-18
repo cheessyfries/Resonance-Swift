@@ -74,12 +74,14 @@ struct SettingsView: View {
                                 .font(.system(size: 14, weight: .bold, design: .monospaced))
                                 .foregroundStyle(Color.accentColor)
                         }
-                        HStack(spacing: 8) {
-                            chip(title: "−0.5s", selected: false) { model.changeLyricsOffset(model.lyricsOffsetMs - 500) }
-                            chip(title: "−0.1s", selected: false) { model.changeLyricsOffset(model.lyricsOffsetMs - 100) }
-                            chip(title: "Reset", selected: model.lyricsOffsetMs == 0) { model.changeLyricsOffset(0) }
-                            chip(title: "+0.1s", selected: false) { model.changeLyricsOffset(model.lyricsOffsetMs + 100) }
-                            chip(title: "+0.5s", selected: false) { model.changeLyricsOffset(model.lyricsOffsetMs + 500) }
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 8) {
+                                chip(title: "−0.5s", selected: false) { model.changeLyricsOffset(model.lyricsOffsetMs - 500) }
+                                chip(title: "−0.1s", selected: false) { model.changeLyricsOffset(model.lyricsOffsetMs - 100) }
+                                chip(title: "Reset", selected: model.lyricsOffsetMs == 0) { model.changeLyricsOffset(0) }
+                                chip(title: "+0.1s", selected: false) { model.changeLyricsOffset(model.lyricsOffsetMs + 100) }
+                                chip(title: "+0.5s", selected: false) { model.changeLyricsOffset(model.lyricsOffsetMs + 500) }
+                            }
                         }
                     }
                 }
@@ -147,6 +149,7 @@ struct SettingsView: View {
             .padding(.bottom, 24)
         }
         .scrollIndicators(.hidden)
+        .safeAreaPadding(.top, 8)
         .confirmationDialog("Clear the entire library?", isPresented: $showClearConfirm, titleVisibility: .visible) {
             Button("Clear Library", role: .destructive) {
                 model.clearAllMusic()
@@ -204,8 +207,10 @@ struct SettingsView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(selected ? Color.black : Color.white.opacity(0.8))
-                .padding(.horizontal, 12)
+                .padding(.horizontal, 10)
                 .padding(.vertical, 7)
                 .background(
                     Capsule().fill(selected ? Color.white : Color.white.opacity(0.09))

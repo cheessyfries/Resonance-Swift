@@ -10,8 +10,10 @@ struct PrimaryButtonLabel: View {
                 Image(systemName: systemImage)
             }
             Text(title)
+                .lineLimit(1)
         }
         .font(.system(size: 15, weight: .semibold))
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(.black)
         .padding(.horizontal, 18)
         .padding(.vertical, 11)
@@ -29,8 +31,10 @@ struct SecondaryButtonLabel: View {
                 Image(systemName: systemImage)
             }
             Text(title)
+                .lineLimit(1)
         }
         .font(.system(size: 14, weight: .semibold))
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(.white)
         .padding(.horizontal, 14)
         .padding(.vertical, 9)

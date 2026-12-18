@@ -73,6 +73,7 @@ struct FloatingTabBar: View {
                             .frame(height: 20)
                         Text(tab.label)
                             .font(.system(size: 9.5, weight: .semibold))
+                            .lineLimit(1)
                     }
                     .foregroundStyle(selected ? Color.white : Color.white.opacity(0.52))
                     .frame(maxWidth: .infinity)
@@ -80,8 +81,8 @@ struct FloatingTabBar: View {
                     .background {
                         if selected {
                             Capsule()
-                                .fill(Color.white.opacity(0.16))
-                                .overlay(Capsule().strokeBorder(Color.white.opacity(0.22), lineWidth: 0.8))
+                                .fill(Color.clear)
+                                .modifier(LiquidGlassActivePill())
                                 .matchedGeometryEffect(id: "activeTab", in: tabNamespace)
                         }
                     }
@@ -97,7 +98,7 @@ struct FloatingTabBar: View {
     }
 }
 
-/// Floating iOS 26 Liquid Glass pill with a translucent material fallback and specular border.
+/// Floating iOS 26 Liquid Glass pill with a refractive material fallback and specular rim.
 struct LiquidGlassPill: ViewModifier {
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -108,15 +109,39 @@ struct LiquidGlassPill: ViewModifier {
             content
                 .background(.ultraThinMaterial, in: Capsule())
                 .overlay(
+                    Capsule().fill(
+                        LinearGradient(
+                            colors: [.white.opacity(0.26), .white.opacity(0.05), .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                )
+                .overlay(
                     Capsule().strokeBorder(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.22), Color.white.opacity(0.06)],
+                            colors: [.white.opacity(0.55), .white.opacity(0.12), .white.opacity(0.3)],
                             startPoint: .topLeading,
                             endPoint: .bottomTrailing
                         ),
                         lineWidth: 1
                     )
                 )
+        }
+    }
+}
+
+/// Sliding active tab pill: tinted Liquid Glass on iOS 26, glowing translucent glass on iOS 18.
+struct LiquidGlassActivePill: ViewModifier {
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content
+                .glassEffect(.regular.tint(.white.opacity(0.18)), in: Capsule())
+        } else {
+            content
+                .background(Capsule().fill(.ultraThinMaterial))
+                .overlay(Capsule().stroke(Color.white.opacity(0.45), lineWidth: 0.8))
         }
     }
 }

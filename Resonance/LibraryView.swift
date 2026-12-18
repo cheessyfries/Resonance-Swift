@@ -185,7 +185,7 @@ struct LibraryView: View {
     private var importingBanner: some View {
         HStack(spacing: 10) {
             ProgressView().tint(.white)
-            Text(model.importStatus ?? "Preparing import\u{2026}")
+            Text(model.importStatus ?? "Preparing import…")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white.opacity(0.85))
                 .lineLimit(1)
@@ -231,7 +231,7 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: 8) {
             SectionTitle(title: "Results", subtitle: "\(searchResults.count)")
             if searchResults.isEmpty {
-                Text("No songs match \u{201C}\(query)\u{201D}.")
+                Text("No songs match “\(query)”.")
                     .font(.system(size: 14))
                     .foregroundStyle(.white.opacity(0.55))
                     .padding(.vertical, 20)
@@ -257,6 +257,16 @@ struct LibraryView: View {
                         }
                         .buttonStyle(.plain)
                         .id(album.key)
+                        .scrollTransition(.interactive, axis: .horizontal) { content, phase in
+                            content
+                                .rotation3DEffect(
+                                    .degrees(phase.value * -14),
+                                    axis: (x: 0, y: 1, z: 0),
+                                    perspective: 0.65
+                                )
+                                .scaleEffect(phase.isIdentity ? 1.0 : 0.88)
+                                .opacity(phase.isIdentity ? 1.0 : 0.68)
+                        }
                     }
                 }
                 .scrollTargetLayout()
@@ -265,6 +275,7 @@ struct LibraryView: View {
             }
             .scrollTargetBehavior(.viewAligned)
             .scrollPosition(id: $rackPosition, anchor: .center)
+            .scrollClipDisabled()
             .padding(.horizontal, -20)
         }
     }
