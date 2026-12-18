@@ -96,6 +96,7 @@ struct BottomBar: View {
     @EnvironmentObject private var player: PlayerEngine
     let playerNamespace: Namespace.ID
     @Namespace private var barNamespace
+    @Namespace private var tabNamespace
 
     private let tabBarHeight: CGFloat = 62
     private let compactHeight: CGFloat = 52
@@ -156,7 +157,9 @@ struct BottomBar: View {
         HStack(spacing: 0) {
             ForEach(Tab.allCases) { tab in
                 Button {
-                    model.selectTab(tab)
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                        model.selectTab(tab)
+                    }
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: tab.iconName)
@@ -166,16 +169,23 @@ struct BottomBar: View {
                     }
                     .foregroundStyle(model.activeTab == tab ? Color.white : Color.white.opacity(0.55))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background {
+                        if model.activeTab == tab {
+                            TabSelectionIndicator()
+                                .matchedGeometryEffect(id: "activeTabIndicator", in: tabNamespace)
+                        }
+                    }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(tab.label)
             }
         }
-        .padding(.horizontal, 6)
+        .padding(4)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .modifier(LiquidGlassPill())
         .shadow(color: Color.black.opacity(0.28), radius: 18, y: 8)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: model.activeTab)
     }
 
     private var minimizedTabButton: some View {
@@ -192,6 +202,36 @@ struct BottomBar: View {
         .modifier(LiquidGlassPill())
         .shadow(color: Color.black.opacity(0.28), radius: 18, y: 8)
         .accessibilityLabel("\(model.activeTab.label) tab. Expand tab bar")
+    }
+}
+
+/// Elevated Liquid Glass capsule that sits behind the selected tab item.
+private struct TabSelectionIndicator: View {
+    var body: some View {
+        Group {
+            if #available(iOS 26.0, *) {
+                Color.clear
+                    .glassEffect(.regular, in: Capsule())
+                    .overlay(Capsule().fill(Color.white.opacity(0.08)))
+                    .overlay(rimHighlight)
+            } else {
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                    .overlay(Capsule().fill(Color.white.opacity(0.10)))
+                    .overlay(rimHighlight)
+            }
+        }
+    }
+
+    private var rimHighlight: some View {
+        Capsule().strokeBorder(
+            LinearGradient(
+                colors: [Color.white.opacity(0.25), Color.white.opacity(0.08), Color.white.opacity(0.02)],
+                startPoint: .top,
+                endPoint: .bottom
+            ),
+            lineWidth: 1
+        )
     }
 }
 
