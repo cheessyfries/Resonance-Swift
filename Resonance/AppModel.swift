@@ -41,6 +41,7 @@ final class AppModel: ObservableObject {
     @Published var selectedAlbumKey: String?
     @Published var playbackOriginAlbum: AlbumGroup?
     @Published var activeTab: Tab = .library
+    @Published var bottomBarMinimized = false
     @Published var prefs = Preferences()
     @Published var optionsTarget: OptionsTarget?
     @Published var showingNowPlaying = false
@@ -55,8 +56,11 @@ final class AppModel: ObservableObject {
 
     let store = LibraryStore.shared
     let player = PlayerEngine()
+    let nowPlayingTransition = NowPlayingTransition()
     private var cancellables = Set<AnyCancellable>()
     private var autoLyricsAttempted = Set<String>()
+    private var minimizeAccumulated: CGFloat = 0
+    private var expandAccumulated: CGFloat = 0
 
     init() {
         prefs = store.loadPreferences()
@@ -125,7 +129,7 @@ final class AppModel: ObservableObject {
 
     func playFromList(track: Track, queueIds: [String]?, originAlbum: AlbumGroup? = nil) {
         playbackOriginAlbum = originAlbum
-        showingNowPlaying = true
+        openNowPlaying()
         if track.id == player.currentTrackId {
             if !player.isPlaying { player.togglePlay() }
             return
@@ -134,11 +138,55 @@ final class AppModel: ObservableObject {
     }
 
     func openNowPlaying() {
+        nowPlayingTransition.dismissProgress = 0
         showingNowPlaying = true
     }
 
     func closeNowPlaying() {
+        nowPlayingTransition.dismissProgress = 1
         showingNowPlaying = false
+    }
+
+    // MARK: Bottom bar
+
+    func selectTab(_ tab: Tab) {
+        activeTab = tab
+        expandBottomBar()
+    }
+
+    func expandBottomBar() {
+        minimizeAccumulated = 0
+        expandAccumulated = 0
+        guard bottomBarMinimized else { return }
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+            bottomBarMinimized = false
+        }
+    }
+
+    func handleBottomBarScroll(previousOffset: CGFloat, currentOffset: CGFloat) {
+        let delta = currentOffset - previousOffset
+        guard abs(delta) > 0.01 else { return }
+        if delta > 0 {
+            expandAccumulated = 0
+            guard !bottomBarMinimized else { return }
+            minimizeAccumulated += delta
+            if minimizeAccumulated > 18 && currentOffset > 16 {
+                minimizeAccumulated = 0
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                    bottomBarMinimized = true
+                }
+            }
+        } else {
+            minimizeAccumulated = 0
+            guard bottomBarMinimized else { return }
+            expandAccumulated += -delta
+            if expandAccumulated > 14 {
+                expandAccumulated = 0
+                withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
+                    bottomBarMinimized = false
+                }
+            }
+        }
     }
 
     func toggleShuffle() {
@@ -333,6 +381,8 @@ final class AppModel: ObservableObject {
         playbackOriginAlbum = nil
         showingLyrics = false
         showingNowPlaying = false
+        bottomBarMinimized = false
+        nowPlayingTransition.dismissProgress = 0
         prefs.lastTrackId = nil
         savePrefs()
         store.saveTracks(tracks)
