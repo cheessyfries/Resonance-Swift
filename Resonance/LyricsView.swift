@@ -74,9 +74,9 @@ struct LyricsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var parsed = ParsedLyrics()
-    @State private var activeLineIndex = 0
-    @State private var activeLineIndices: Set<Int> = []
     @State private var userScrolledRecently = false
+    @State private var clockAnchorTime: Double = 0
+    @State private var clockAnchorDate: Date = Date()
     @State private var lastUserScrollAt = Date.distantPast
     @State private var showSearchSheet = false
     @State private var showEditor = false
@@ -87,7 +87,6 @@ struct LyricsView: View {
     private var trackId: String? { track?.id }
     private var rawLyrics: String? { track?.lyricsRaw }
     private var syncedLines: [LyricLine] { parsed.syncedLyrics ?? [] }
-    private var lyricTime: Double { player.currentTime - Double(model.lyricsOffsetMs) / 1000.0 }
     private var parseKey: String {
         let raw = rawLyrics ?? ""
         return "\(trackId ?? "none")|\(raw.count)|\(raw.prefix(80))"
@@ -105,10 +104,21 @@ struct LyricsView: View {
                 }
             }
         }
-        .onAppear { OrientationManager.unlockLandscape() }
+        .onAppear {
+            OrientationManager.unlockLandscape()
+            resetClockAnchor(to: player.currentTime)
+        }
         .onDisappear { OrientationManager.lockPortrait() }
         .task(id: parseKey) { reparse() }
-        .onChange(of: lyricTime) { _, _ in updateActiveLine() }
+        .onChange(of: player.currentTime) { _, newValue in
+            syncClockAnchor(to: newValue, playing: player.isPlaying)
+        }
+        .onChange(of: player.isPlaying) { _, playing in
+            syncClockAnchor(to: player.currentTime, playing: playing)
+        }
+        .onChange(of: player.currentTrackId) { _, _ in
+            resetClockAnchor(to: player.currentTime)
+        }
         .sheet(isPresented: $showSearchSheet) {
             if let trackId {
                 LyricsSearchSheet(trackId: trackId)
@@ -234,76 +244,81 @@ struct LyricsView: View {
     }
 
     private var syncedContent: some View {
-        ScrollViewReader { proxy in
-            ZStack(alignment: .bottom) {
-                ScrollView {
-                    LazyVStack(spacing: 24) {
-                        Color.clear.frame(height: 80)
-                        ForEach(Array(syncedLines.enumerated()), id: \.offset) { index, line in
-                            lyricLineView(line, index: index)
-                                .id(index)
+        TimelineView(.animation(minimumInterval: nil, paused: !player.isPlaying)) { timeline in
+            let t = lyricTime(at: timeline.date)
+            let active = activeLineSet(at: t)
+            let currentIdx = lineIndex(for: syncedLines, at: t)
+            ScrollViewReader { proxy in
+                ZStack(alignment: .bottom) {
+                    ScrollView {
+                        LazyVStack(spacing: 24) {
+                            Color.clear.frame(height: 80)
+                            ForEach(Array(syncedLines.enumerated()), id: \.offset) { index, line in
+                                lyricLineView(line, index: index, isActive: active.contains(index), time: t)
+                                    .id(index)
+                            }
+                            Color.clear.frame(height: 140)
                         }
-                        Color.clear.frame(height: 140)
+                        .padding(.horizontal, 24)
+                        .frame(maxWidth: 760)
+                        .frame(maxWidth: .infinity)
                     }
-                    .padding(.horizontal, 24)
-                    .frame(maxWidth: 760)
-                    .frame(maxWidth: .infinity)
-                }
-                .scrollIndicators(.hidden)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 6)
-                        .onChanged { _ in
-                            userScrolledRecently = true
-                            lastUserScrollAt = Date()
-                        }
-                        .onEnded { _ in
-                            let stamp = Date()
-                            lastUserScrollAt = stamp
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
-                                if Date().timeIntervalSince(lastUserScrollAt) >= 3.0 && lastUserScrollAt == stamp {
-                                    userScrolledRecently = false
+                    .scrollIndicators(.hidden)
+                    .simultaneousGesture(
+                        DragGesture(minimumDistance: 6)
+                            .onChanged { _ in
+                                userScrolledRecently = true
+                                lastUserScrollAt = Date()
+                            }
+                            .onEnded { _ in
+                                let stamp = Date()
+                                lastUserScrollAt = stamp
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                                    if Date().timeIntervalSince(lastUserScrollAt) >= 3.0 && lastUserScrollAt == stamp {
+                                        userScrolledRecently = false
+                                    }
                                 }
                             }
+                    )
+                    .onChange(of: currentIdx) { _, newIndex in
+                        guard !userScrolledRecently else { return }
+                        withAnimation(.easeInOut(duration: 0.5)) {
+                            proxy.scrollTo(newIndex, anchor: .center)
                         }
-                )
-                .onChange(of: activeLineIndex) { _, newIndex in
-                    guard !userScrolledRecently else { return }
-                    withAnimation(.easeInOut(duration: 0.5)) {
-                        proxy.scrollTo(newIndex, anchor: .center)
                     }
-                }
-                .onAppear {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                        proxy.scrollTo(activeLineIndex, anchor: .center)
+                    .onAppear {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                            proxy.scrollTo(currentIdx, anchor: .center)
+                        }
                     }
-                }
 
-                if userScrolledRecently {
-                    Button {
-                        userScrolledRecently = false
-                        withAnimation(.easeInOut(duration: 0.45)) {
-                            proxy.scrollTo(activeLineIndex, anchor: .center)
+                    if userScrolledRecently {
+                        Button {
+                            userScrolledRecently = false
+                            withAnimation(.easeInOut(duration: 0.45)) {
+                                proxy.scrollTo(currentIdx, anchor: .center)
+                            }
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.to.line")
+                                Text("Sync to playback")
+                            }
+                            .font(.system(size: 12.5, weight: .bold))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(Capsule().fill(Color.white))
+                            .shadow(color: Color.black.opacity(0.4), radius: 10, y: 4)
                         }
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.down.to.line")
-                            Text("Sync to playback")
-                        }
-                        .font(.system(size: 12.5, weight: .bold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 9)
-                        .background(Capsule().fill(Color.white))
-                        .shadow(color: Color.black.opacity(0.4), radius: 10, y: 4)
+                        .buttonStyle(.plain)
+                        .padding(.bottom, 12)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                     }
-                    .buttonStyle(.plain)
-                    .padding(.bottom, 12)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
+                .animation(.easeInOut(duration: 0.2), value: userScrolledRecently)
             }
-            .animation(.easeInOut(duration: 0.2), value: userScrolledRecently)
         }
     }
 
@@ -400,10 +415,9 @@ struct LyricsView: View {
     // MARK: Karaoke lines
 
     @ViewBuilder
-    private func lyricLineView(_ line: LyricLine, index: Int) -> some View {
-        let isActive = activeLineIndices.contains(index)
+    private func lyricLineView(_ line: LyricLine, index: Int, isActive: Bool, time: Double) -> some View {
         let lineEnd = effectiveEndTime(for: line, at: index, in: syncedLines)
-        let isPast = !isActive && lyricTime > lineEnd
+        let isPast = !isActive && time > lineEnd
         let words = line.words ?? []
         let lineFont = Font.system(size: 27, weight: .bold)
 
@@ -411,7 +425,7 @@ struct LyricsView: View {
         if !words.isEmpty {
             FlowLayout(spacing: 5) {
                 ForEach(Array(words.enumerated()), id: \.offset) { _, word in
-                    wordView(word, isActiveLine: isActive, isPastLine: isPast)
+                    wordView(word, isActiveLine: isActive, isPastLine: isPast, time: time)
                 }
             }
             .font(lineFont)
@@ -432,15 +446,14 @@ struct LyricsView: View {
     }
 
     @ViewBuilder
-    private func wordView(_ word: LyricWord, isActiveLine: Bool, isPastLine: Bool) -> some View {
+    private func wordView(_ word: LyricWord, isActiveLine: Bool, isPastLine: Bool, time: Double) -> some View {
         if isActiveLine && model.prefs.wordSyncEnabled {
-            let t = lyricTime
             let start = word.startTime
             let floorEnd = start + 0.05
             let end = Swift.max(word.endTime ?? floorEnd, floorEnd)
-            let progress = min(1, max(0, (t - start) / max(0.05, end - start)))
+            let progress = min(1, max(0, (time - start) / max(0.05, end - start)))
             Text(word.text)
-                .foregroundStyle(wordGradient(progress: progress, started: t >= start))
+                .foregroundStyle(wordGradient(progress: progress, started: time >= start))
         } else {
             Text(word.text)
                 .foregroundStyle(isActiveLine ? Color.white : (isPastLine ? Color.white.opacity(0.56) : Color.white.opacity(0.30)))
@@ -468,46 +481,60 @@ struct LyricsView: View {
 
     // MARK: Timing
 
+    /// Resets the frame-clock anchor to the last reported audio time.
+    private func resetClockAnchor(to time: Double) {
+        clockAnchorTime = max(0, time)
+        clockAnchorDate = Date()
+    }
+
+    /// Pulls the frame-clock anchor toward the audio clock. Small drift is corrected gently;
+    /// seeks and track changes reset the anchor immediately.
+    private func syncClockAnchor(to time: Double, playing: Bool) {
+        let now = Date()
+        if playing {
+            let predicted = clockAnchorTime + now.timeIntervalSince(clockAnchorDate)
+            let delta = time - predicted
+            if abs(delta) < 0.10 {
+                clockAnchorDate = clockAnchorDate.addingTimeInterval(-delta * 0.2)
+                return
+            }
+        }
+        clockAnchorTime = max(0, time)
+        clockAnchorDate = now
+    }
+
+    /// Smooth playback time at the current display frame, interpolated from the audio clock.
+    private func lyricTime(at date: Date) -> Double {
+        let base: Double
+        if player.isPlaying {
+            base = clockAnchorTime + date.timeIntervalSince(clockAnchorDate)
+        } else {
+            base = clockAnchorTime
+        }
+        return max(0, base) - Double(model.lyricsOffsetMs) / 1000.0
+    }
+
     private func reparse() {
         guard let raw = rawLyrics, !raw.isEmpty else {
             parsed = ParsedLyrics()
-            activeLineIndex = 0
             return
         }
         let dur: Double? = (player.currentTrackId == trackId && player.duration > 0) ? player.duration : (track?.duration ?? 0)
         parsed = LyricsParser.detectAndParseLyrics(raw, audioDurationSec: dur)
-        if let synced = parsed.syncedLyrics, !synced.isEmpty {
-            activeLineIndex = lineIndex(for: synced, at: lyricTime)
-            updateActiveLines()
-        } else {
-            activeLineIndex = 0
-            activeLineIndices = []
-        }
     }
 
-    private func updateActiveLine() {
-        guard let synced = parsed.syncedLyrics, !synced.isEmpty else { return }
-        updateActiveLines()
-        let idx = lineIndex(for: synced, at: lyricTime)
-        if idx != activeLineIndex {
-            activeLineIndex = idx
-        }
-    }
-
-    /// Marks every line whose time window contains the current time, so overlapping lines stay lit together.
-    private func updateActiveLines() {
-        guard let synced = parsed.syncedLyrics, !synced.isEmpty else { return }
-        let t = lyricTime
+    /// Every line whose time window contains the current time stays active, so overlapping lines light up together.
+    private func activeLineSet(at t: Double) -> Set<Int> {
+        let lines = syncedLines
+        guard !lines.isEmpty else { return [] }
         var active = Set<Int>()
-        for (i, line) in synced.enumerated() {
-            let end = effectiveEndTime(for: line, at: i, in: synced)
+        for (i, line) in lines.enumerated() {
+            let end = effectiveEndTime(for: line, at: i, in: lines)
             if t >= line.startTime - 0.02 && t <= end + 0.02 {
                 active.insert(i)
             }
         }
-        if active != activeLineIndices {
-            activeLineIndices = active
-        }
+        return active
     }
 
     private func effectiveEndTime(for line: LyricLine, at index: Int, in lines: [LyricLine]) -> Double {
