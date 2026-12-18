@@ -2,13 +2,18 @@ import Foundation
 import AVFoundation
 import MediaPlayer
 import UIKit
+import Combine
 
 /// AVPlayer-based playback engine with two decks for gapless playback and crossfades,
 /// Lock Screen / Dynamic Island metadata, remote commands, and the native equalizer tap.
 final class PlayerEngine: NSObject, ObservableObject {
     @Published var currentTrackId: String?
     @Published var isPlaying = false
-    @Published var currentTime: Double = 0
+    /// Current playback time. Not @Published on purpose: time ticks are sent through
+    /// timePublisher so only views that display time re-render at the observer rate.
+    private(set) var currentTime: Double = 0
+    /// Publishes playback time on the main queue at the AVPlayer observer cadence (~30 Hz).
+    let timePublisher = PassthroughSubject<Double, Never>()
     @Published var duration: Double = 0
     @Published var shuffle = false
     @Published var eqEnabled = true
@@ -270,7 +275,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         if duration > 0 && currentTime >= duration - 0.08 {
             decks[activeDeck].seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-            currentTime = 0
+            setCurrentTime(0)
         }
         try? AVAudioSession.sharedInstance().setActive(true)
         decks[activeDeck].play()
@@ -284,11 +289,16 @@ final class PlayerEngine: NSObject, ObservableObject {
         updateNowPlaying()
     }
 
+    private func setCurrentTime(_ value: Double) {
+        currentTime = value
+        timePublisher.send(value)
+    }
+
     func seek(to seconds: Double) {
         guard loadedTrackId != nil else { return }
         let upper = duration > 0 ? duration : seconds
         let clamped = max(0, min(seconds, upper))
-        currentTime = clamped
+        setCurrentTime(clamped)
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         decks[activeDeck].seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             DispatchQueue.main.async {
@@ -377,7 +387,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             loadedTrackId = nil
             currentTrackId = nil
             isPlaying = false
-            currentTime = 0
+            setCurrentTime(0)
             duration = 0
             crossfadeStarted = false
             updateNowPlaying()
@@ -399,7 +409,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         loadedTrackId = nil
         currentTrackId = nil
         isPlaying = false
-        currentTime = 0
+        setCurrentTime(0)
         duration = 0
         baseQueue = []
         activeQueue = []
@@ -474,7 +484,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         standbyTrackId = nil
         loadedTrackId = trackId
         currentTrackId = trackId
-        currentTime = 0
+        setCurrentTime(0)
         duration = track.duration
         playbackError = nil
         crossfadeStarted = false
@@ -514,7 +524,7 @@ final class PlayerEngine: NSObject, ObservableObject {
                 duration = s
             }
         }
-        currentTime = Swift.max(0, min(t, duration > 0 ? Swift.max(duration, t) : t))
+        setCurrentTime(Swift.max(0, min(t, duration > 0 ? Swift.max(duration, t) : t)))
 
         if abs(currentTime - lastNowPlayingUpdate) >= 1.0 && isPlaying {
             updateNowPlayingProgress(currentTime)
@@ -562,7 +572,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             }
         } else {
             isPlaying = false
-            currentTime = duration
+            setCurrentTime(duration)
             decks[activeDeck].pause()
             updateNowPlaying()
         }
@@ -656,7 +666,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         queueIndex = activeQueue.firstIndex(of: trackId) ?? queueIndex
         loadedTrackId = trackId
         currentTrackId = trackId
-        currentTime = 0
+        setCurrentTime(0)
         duration = track.duration > 0 ? track.duration : duration
         isPlaying = true
         updateNowPlaying()

@@ -5,7 +5,6 @@ import Combine
 enum Tab: String, CaseIterable, Identifiable {
     case library
     case favorites
-    case playing
     case settings
 
     var id: String { rawValue }
@@ -14,7 +13,6 @@ enum Tab: String, CaseIterable, Identifiable {
         switch self {
         case .library: return "Library"
         case .favorites: return "Favorites"
-        case .playing: return "Playing"
         case .settings: return "Settings"
         }
     }
@@ -23,7 +21,6 @@ enum Tab: String, CaseIterable, Identifiable {
         switch self {
         case .library: return "books.vertical"
         case .favorites: return "heart"
-        case .playing: return "opticaldisc"
         case .settings: return "gearshape"
         }
     }
@@ -46,6 +43,7 @@ final class AppModel: ObservableObject {
     @Published var activeTab: Tab = .library
     @Published var prefs = Preferences()
     @Published var optionsTarget: OptionsTarget?
+    @Published var showingNowPlaying = false
     @Published var showingLyrics = false
     @Published var lyricsOffsetMs = 0
     @Published var isSearchingLyrics = false
@@ -127,12 +125,20 @@ final class AppModel: ObservableObject {
 
     func playFromList(track: Track, queueIds: [String]?, originAlbum: AlbumGroup? = nil) {
         playbackOriginAlbum = originAlbum
-        activeTab = .playing
+        showingNowPlaying = true
         if track.id == player.currentTrackId {
             if !player.isPlaying { player.togglePlay() }
             return
         }
         player.play(trackId: track.id, queueIds: queueIds, autoplay: true)
+    }
+
+    func openNowPlaying() {
+        showingNowPlaying = true
+    }
+
+    func closeNowPlaying() {
+        showingNowPlaying = false
     }
 
     func toggleShuffle() {
@@ -326,6 +332,7 @@ final class AppModel: ObservableObject {
         selectedAlbumKey = nil
         playbackOriginAlbum = nil
         showingLyrics = false
+        showingNowPlaying = false
         prefs.lastTrackId = nil
         savePrefs()
         store.saveTracks(tracks)
