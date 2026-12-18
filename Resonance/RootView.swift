@@ -34,11 +34,6 @@ struct RootView: View {
         .fullScreenCover(isPresented: $model.showingNowPlaying) {
             nowPlayingCover
         }
-        .fullScreenCover(isPresented: $model.showingLyrics) {
-            LyricsView()
-                .environmentObject(model)
-                .environmentObject(player)
-        }
         .sheet(item: $model.optionsTarget) { target in
             TrackOptionsSheet(target: target)
                 .environmentObject(model)
