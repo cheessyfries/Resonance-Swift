@@ -1,5 +1,42 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
+
+/// Content types, decoding and format detection shared by the lyrics import and editor flows.
+enum LyricsImportContent {
+    static var types: [UTType] {
+        var result: [UTType] = []
+        func add(_ type: UTType?) {
+            guard let type, !result.contains(type) else { return }
+            result.append(type)
+        }
+        add(UTType(filenameExtension: "lrc"))
+        add(UTType(filenameExtension: "ttml"))
+        add(.xml)
+        add(.plainText)
+        return result
+    }
+
+    static func decodeText(_ data: Data) -> String? {
+        let bytes = [UInt8](data.prefix(2))
+        if bytes.count >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+            return String(data: data.dropFirst(2), encoding: .utf16LittleEndian)
+        }
+        if bytes.count >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
+            return String(data: data.dropFirst(2), encoding: .utf16BigEndian)
+        }
+        return String(data: data, encoding: .utf8)
+            ?? String(data: data, encoding: .utf16)
+            ?? String(data: data, encoding: .isoLatin1)
+    }
+
+    static func source(for text: String, fileExtension: String?) -> LyricsSource {
+        let ext = (fileExtension ?? "").lowercased()
+        if ext == "ttml" || LyricsParser.isTtmlText(text) { return .ttml }
+        if LyricsParser.parseLrc(text).count >= 2 { return .lrc }
+        return .manual
+    }
+}
 
 /// Inline lyrics panel shown inside Now Playing. It owns its parser and smooth clock
 /// so only this subtree updates while lyrics are visible.
@@ -10,12 +47,20 @@ struct NowPlayingLyricsArea: View {
 
     @State private var parsed = ParsedLyrics()
     @State private var clock = LyricClock()
+    @State private var showEditor = false
+    @State private var showImporter = false
+    @State private var editorText = ""
+    @State private var importError: String?
 
     private var rawLyrics: String? { track.lyricsRaw }
+    private var hasLyrics: Bool {
+        guard let raw = rawLyrics?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return !raw.isEmpty
+    }
     private var syncedLines: [LyricLine] { parsed.syncedLyrics ?? [] }
     private var parseKey: String {
         let raw = rawLyrics ?? ""
-        return "\(track.id)|\(raw.count)|\(raw.prefix(80))"
+        return "\(track.id)|\(raw.count)|\(raw)"
     }
 
     var body: some View {
@@ -27,20 +72,48 @@ struct NowPlayingLyricsArea: View {
                     offsetSeconds: Double(model.lyricsOffsetMs) / 1000.0,
                     wordSyncEnabled: model.prefs.wordSyncEnabled
                 )
+                .id(parseKey)
             } else if let plain = parsed.lyricsRaw, !plain.isEmpty {
                 plainLyrics(plain)
+                    .id(parseKey)
             } else if let raw = rawLyrics, !raw.isEmpty {
                 plainLyrics(raw)
+                    .id(parseKey)
             } else {
                 noLyricsPlaceholder
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .topTrailing) {
+            if hasLyrics {
+                lyricsMenu
+                    .padding(.top, 4)
+                    .padding(.trailing, 12)
+            }
+        }
+        .sheet(isPresented: $showEditor) {
+            NowPlayingLyricsEditorSheet(
+                title: hasLyrics ? "Edit Lyrics" : "Add Lyrics",
+                text: $editorText,
+                onSave: saveEditedLyrics,
+                onCancel: { showEditor = false }
+            )
+        }
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: LyricsImportContent.types,
+            allowsMultipleSelection: false
+        ) { result in
+            handleImportResult(result)
+        }
         .onAppear {
             clock.reset(to: player.currentTime)
             reparse()
         }
-        .task(id: parseKey) { reparse() }
+        .task(id: parseKey) {
+            reparse()
+            clock.reset(to: player.currentTime)
+        }
         .onReceive(player.timePublisher) { newValue in
             clock.sync(to: newValue, playing: player.isPlaying)
         }
@@ -50,6 +123,31 @@ struct NowPlayingLyricsArea: View {
         .onChange(of: player.currentTrackId) { _, _ in
             clock.reset(to: player.currentTime)
         }
+    }
+
+    /// Top-right menu shown while lyrics are visible, so they can be replaced or edited anytime.
+    private var lyricsMenu: some View {
+        Menu {
+            Button {
+                presentImporter()
+            } label: {
+                Label("Import Lyrics File", systemImage: "doc.badge.plus")
+            }
+            Button {
+                openEditor()
+            } label: {
+                Label("Edit Lyrics", systemImage: "pencil")
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 32, height: 32)
+                .background(Circle().fill(Color.white.opacity(0.09)))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Lyrics options")
     }
 
     private func plainLyrics(_ text: String) -> some View {
@@ -86,9 +184,99 @@ struct NowPlayingLyricsArea: View {
                 .foregroundStyle(.white.opacity(0.55))
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, 24)
+            VStack(spacing: 10) {
+                Button {
+                    presentImporter()
+                } label: {
+                    PrimaryButtonLabel(title: "Import Lyrics File", systemImage: "doc.badge.plus")
+                }
+                .buttonStyle(.plain)
+                Button {
+                    openEditor()
+                } label: {
+                    SecondaryButtonLabel(title: "Add / Edit Lyrics", systemImage: "pencil")
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.top, 4)
+            if let importError, !importError.isEmpty {
+                Text(importError)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.red.opacity(0.9))
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
+            }
+            if model.isSearchingLyrics {
+                HStack(spacing: 6) {
+                    ProgressView().tint(.white)
+                    Text("Searching lyrics modules and online sources…")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+            }
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    // MARK: - Import and edit actions
+
+    private func openEditor() {
+        importError = nil
+        editorText = track.lyricsRaw ?? ""
+        showEditor = true
+    }
+
+    private func saveEditedLyrics() {
+        let text = editorText
+        let source = LyricsImportContent.source(for: text, fileExtension: nil)
+        model.saveLyrics(trackId: track.id, lyricsRaw: text, source: source)
+        importError = nil
+        showEditor = false
+        clock.reset(to: player.currentTime)
+        reparse()
+    }
+
+    private func presentImporter() {
+        importError = nil
+        showImporter = true
+    }
+
+    private func handleImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            if (error as NSError).code != NSUserCancelledError {
+                importError = "Could not open the file picker: \(error.localizedDescription)"
+            }
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            importLyricsFile(at: url)
+        }
+    }
+
+    private func importLyricsFile(at url: URL) {
+        let didStart = url.startAccessingSecurityScopedResource()
+        defer { if didStart { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let data = try Data(contentsOf: url)
+            guard let decoded = LyricsImportContent.decodeText(data) else {
+                importError = "Could not read lyrics from \(url.lastPathComponent)."
+                return
+            }
+            let clean = decoded.replacingOccurrences(of: "\u{FEFF}", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty else {
+                importError = "\(url.lastPathComponent) has no lyrics text."
+                return
+            }
+            let source = LyricsImportContent.source(for: clean, fileExtension: url.pathExtension)
+            model.saveLyrics(trackId: track.id, lyricsRaw: clean, source: source)
+            importError = nil
+            clock.reset(to: player.currentTime)
+            reparse()
+        } catch {
+            importError = "Could not read \(url.lastPathComponent): \(error.localizedDescription)"
+        }
     }
 
     private func splitPlainLines(_ text: String) -> [String] {
@@ -355,5 +543,55 @@ private struct NowPlayingLyricLineRow: View, Equatable {
             startPoint: .leading,
             endPoint: .trailing
         )
+    }
+}
+
+// MARK: - Lyrics editor sheet
+
+private struct NowPlayingLyricsEditorSheet: View {
+    let title: String
+    @Binding var text: String
+    let onSave: () -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text(title)
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.white)
+                    Spacer()
+                    Button("Cancel", action: onCancel)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.6))
+                    Button("Save", action: onSave)
+                        .font(.system(size: 14, weight: .bold))
+                        .foregroundStyle(Color.accentColor)
+                }
+                Text("Paste LRC, TTML or plain lyrics. TTML spans with begin/end enable word-by-word sync.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.white.opacity(0.5))
+                    .fixedSize(horizontal: false, vertical: true)
+                TextEditor(text: $text)
+                    .font(.system(size: 14, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.white.opacity(0.07))
+                            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.1), lineWidth: 1))
+                    )
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            }
+            .padding(.horizontal, 18)
+            .padding(.top, 24)
+            .padding(.bottom, 12)
+        }
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
     }
 }

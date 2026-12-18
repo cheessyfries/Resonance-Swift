@@ -4,7 +4,12 @@ import UIKit
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
+    @EnvironmentObject private var modules: ModuleManager
     @Namespace private var playerNamespace
+
+    private var activeToastMessage: String? {
+        model.targetToastMessage ?? modules.statusMessage
+    }
 
     private var showsMiniPlayer: Bool {
         player.currentTrackId != nil && model.currentTrack != nil
@@ -17,7 +22,7 @@ struct RootView: View {
         }
         .tint(.white)
         .overlay(alignment: .top) {
-            if let target = model.targetToastMessage {
+            if let target = activeToastMessage {
                 Text(target)
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(.white)
@@ -30,7 +35,7 @@ struct RootView: View {
                     .allowsHitTesting(false)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: model.targetToastMessage)
+        .animation(.easeInOut(duration: 0.2), value: activeToastMessage)
         .fullScreenCover(isPresented: $model.showingNowPlaying) {
             nowPlayingCover
         }
