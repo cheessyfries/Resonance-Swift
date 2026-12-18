@@ -1,20 +1,10 @@
 import SwiftUI
 import UIKit
 
-/// Shared, lightweight progress state for the Now Playing hero transition.
-/// Kept separate from AppModel so drag updates do not re-render the library lists.
-final class NowPlayingTransition: ObservableObject {
-    @Published var dismissProgress: CGFloat = 0
-}
-
 struct RootView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
-    @Namespace private var nowPlayingNamespace
-
-    private var showsMiniPlayer: Bool {
-        player.currentTrackId != nil && model.currentTrack != nil
-    }
+    @Namespace private var playerNamespace
 
     var body: some View {
         ZStack {
@@ -23,28 +13,13 @@ struct RootView: View {
             tabContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .bottom) {
-                    BottomBar(
-                        heroNamespace: nowPlayingNamespace,
-                        transition: model.nowPlayingTransition
-                    )
-                    .environmentObject(model)
-                    .environmentObject(player)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, 8)
-                    .allowsHitTesting(!model.showingNowPlaying)
+                    BottomBar(playerNamespace: playerNamespace)
+                        .environmentObject(model)
+                        .environmentObject(player)
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 8)
                 }
-
-            if model.showingNowPlaying {
-                NowPlayingContainer(
-                    heroNamespace: nowPlayingNamespace,
-                    transition: model.nowPlayingTransition
-                )
-                .environmentObject(model)
-                .environmentObject(player)
-                .zIndex(2)
-            }
         }
-        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: model.showingNowPlaying)
         .overlay(alignment: .top) {
             if let target = model.targetToastMessage {
                 Text(target)
@@ -60,6 +35,9 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: model.targetToastMessage)
+        .fullScreenCover(isPresented: $model.showingNowPlaying) {
+            nowPlayingCover
+        }
         .fullScreenCover(isPresented: $model.showingLyrics) {
             LyricsView()
                 .environmentObject(model)
@@ -74,6 +52,20 @@ struct RootView: View {
                 .presentationBackground(.ultraThinMaterial)
         }
         .animation(.easeInOut(duration: 0.2), value: model.optionsTarget?.id)
+    }
+
+    @ViewBuilder
+    private var nowPlayingCover: some View {
+        if #available(iOS 18.0, *) {
+            NowPlayingView()
+                .environmentObject(model)
+                .environmentObject(player)
+                .navigationTransition(.zoom(sourceID: "nowPlayingCard", in: playerNamespace))
+        } else {
+            NowPlayingView()
+                .environmentObject(model)
+                .environmentObject(player)
+        }
     }
 
     /// Keeps every tab alive so scroll position and local state survive tab switches.
@@ -102,8 +94,7 @@ struct RootView: View {
 struct BottomBar: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
-    let heroNamespace: Namespace.ID
-    let transition: NowPlayingTransition
+    let playerNamespace: Namespace.ID
     @Namespace private var barNamespace
 
     private let tabBarHeight: CGFloat = 62
@@ -142,8 +133,7 @@ struct BottomBar: View {
                 if showsMiniPlayer {
                     MiniPlayerPill(
                         compact: minimized,
-                        heroNamespace: heroNamespace,
-                        transition: transition
+                        playerNamespace: playerNamespace
                     )
                     .frame(
                         width: max(0, geo.size.width - (minimized ? compactHeight + spacing : 0)),
@@ -211,12 +201,7 @@ struct MiniPlayerPill: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
     var compact: Bool = false
-    let heroNamespace: Namespace.ID
-    @ObservedObject var transition: NowPlayingTransition
-
-    private var sourceOpacity: Double {
-        model.showingNowPlaying ? Double(transition.dismissProgress) : 1
-    }
+    let playerNamespace: Namespace.ID
 
     var body: some View {
         if let track = model.currentTrack {
@@ -278,8 +263,7 @@ struct MiniPlayerPill: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .modifier(LiquidGlassPill())
             .shadow(color: Color.black.opacity(0.28), radius: 18, y: 8)
-            .matchedGeometryEffect(id: "nowPlayingCard", in: heroNamespace)
-            .opacity(sourceOpacity)
+            .matchedTransitionSource(id: "nowPlayingCard", in: playerNamespace)
             .animation(.spring(response: 0.38, dampingFraction: 0.82), value: compact)
         }
     }
@@ -320,163 +304,6 @@ struct MiniPlayerArtwork: View {
         .clipped()
         .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .fixedSize()
-    }
-}
-
-// MARK: - Now Playing hero container
-
-/// Full-screen Now Playing card. It is matched to the mini-player pill with
-/// matchedGeometryEffect, so it grows out of the pill and shrinks back into it.
-struct NowPlayingContainer: View {
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var player: PlayerEngine
-    let heroNamespace: Namespace.ID
-    @ObservedObject var transition: NowPlayingTransition
-
-    @State private var dragOffset: CGSize = .zero
-    @State private var interactiveProgress: CGFloat = 0
-    @State private var dragKind: DragKind = .none
-    @State private var containerSize: CGSize = .zero
-    @State private var appearProgress: CGFloat = 0
-
-    private enum DragKind { case none, downward, edge }
-
-    private let edgeGestureWidth: CGFloat = 18
-
-    private var cornerRadius: CGFloat {
-        let appearRadius = 28 * max(0, 1 - appearProgress)
-        let dismissedRadius = 38 * max(interactiveProgress, transition.dismissProgress)
-        return min(64, appearRadius + dismissedRadius)
-    }
-
-    private var cardScale: CGFloat {
-        1 - 0.10 * interactiveProgress
-    }
-
-    var body: some View {
-        GeometryReader { geo in
-            let insets = geo.safeAreaInsets
-            ZStack(alignment: .topLeading) {
-                Color.black
-                    .opacity(0.45 * interactiveProgress)
-                    .ignoresSafeArea()
-
-                NowPlayingView()
-                    .environmentObject(model)
-                    .environmentObject(player)
-                    .padding(.top, insets.top)
-                    .padding(.bottom, insets.bottom)
-                    .padding(.leading, insets.leading)
-                    .padding(.trailing, insets.trailing)
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .background { AppBackground() }
-                    .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-                    .matchedGeometryEffect(id: "nowPlayingCard", in: heroNamespace, isSource: false)
-                    .scaleEffect(cardScale, anchor: .bottom)
-                    .offset(x: dragOffset.width, y: dragOffset.height)
-                    .overlay(alignment: .leading) {
-                        Color.clear
-                            .frame(width: edgeGestureWidth)
-                            .frame(maxHeight: .infinity)
-                            .contentShape(Rectangle())
-                            .gesture(edgePanGesture)
-                    }
-                    .simultaneousGesture(downwardDragGesture)
-            }
-            .onAppear {
-                containerSize = geo.size
-                appearProgress = 0
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-                    appearProgress = 1
-                }
-            }
-            .onChange(of: geo.size) { _, newValue in
-                containerSize = newValue
-            }
-        }
-        .ignoresSafeArea()
-    }
-
-    private var downwardDragGesture: some Gesture {
-        DragGesture(minimumDistance: 10, coordinateSpace: .global)
-            .onChanged { value in
-                if dragKind == .none {
-                    let t = value.translation
-                    guard t.height > 0, t.height > abs(t.width) * 1.15 else { return }
-                    dragKind = .downward
-                }
-                guard dragKind == .downward else { return }
-                let height = max(containerSize.height, 1)
-                let offsetY = max(0, value.translation.height)
-                dragOffset = CGSize(width: 0, height: offsetY)
-                let progress = min(1, max(0, offsetY / (height * 0.42)))
-                interactiveProgress = progress
-                transition.dismissProgress = progress
-            }
-            .onEnded { value in
-                guard dragKind == .downward else { return }
-                let height = max(containerSize.height, 1)
-                let predicted = value.predictedEndTranslation.height
-                let threshold = max(110, height * 0.16)
-                let shouldClose = interactiveProgress > 0.34
-                    || value.translation.height > threshold
-                    || predicted > height * 0.35
-                if shouldClose {
-                    finishDismiss()
-                } else {
-                    cancelDrag()
-                }
-            }
-    }
-
-    private var edgePanGesture: some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
-            .onChanged { value in
-                if dragKind == .none {
-                    let t = value.translation
-                    guard t.width > 0, abs(t.width) > abs(t.height) * 1.15 else { return }
-                    dragKind = .edge
-                }
-                guard dragKind == .edge else { return }
-                let width = max(containerSize.width, 1)
-                let dx = max(0, value.translation.width)
-                dragOffset = CGSize(width: dx, height: 0)
-                let progress = min(1, max(0, dx / (width * 0.34)))
-                interactiveProgress = progress
-                transition.dismissProgress = progress
-            }
-            .onEnded { value in
-                guard dragKind == .edge else { return }
-                let width = max(containerSize.width, 1)
-                let predicted = value.predictedEndTranslation.width
-                let threshold = min(140, width * 0.30)
-                let shouldClose = interactiveProgress > 0.34
-                    || value.translation.width > threshold
-                    || predicted > width * 0.45
-                if shouldClose {
-                    finishDismiss()
-                } else {
-                    cancelDrag()
-                }
-            }
-    }
-
-    private func finishDismiss() {
-        dragKind = .none
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
-            dragOffset = .zero
-            interactiveProgress = 0
-            model.closeNowPlaying()
-        }
-    }
-
-    private func cancelDrag() {
-        dragKind = .none
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.82)) {
-            dragOffset = .zero
-            interactiveProgress = 0
-            transition.dismissProgress = 0
-        }
     }
 }
 
