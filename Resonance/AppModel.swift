@@ -44,7 +44,6 @@ final class AppModel: ObservableObject {
     @Published var prefs = Preferences()
     @Published var optionsTarget: OptionsTarget?
     @Published var showingNowPlaying = false
-    @Published var showingLyrics = false
     @Published var lyricsOffsetMs = 0
     @Published var isSearchingLyrics = false
     @Published var loadingOnlineFile: String?
@@ -331,7 +330,6 @@ final class AppModel: ObservableObject {
         tracks = []
         selectedAlbumKey = nil
         playbackOriginAlbum = nil
-        showingLyrics = false
         showingNowPlaying = false
         prefs.lastTrackId = nil
         savePrefs()
