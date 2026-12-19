@@ -918,45 +918,52 @@ final class StemSeparationManager: NSObject, ObservableObject {
     /// Converts any AVAudioFile-readable track to a 44.1 kHz stereo Float32 WAV,
     /// then closes and reopens it to confirm it is valid for AudioSeparator2.
     private func convertToModelInput(source: URL, destination: URL, progress: @escaping (Double) -> Void) async throws {
+        let sourceURL = source
+        let fixedURL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Resonance/Audio")
+            .appendingPathComponent(sourceURL.lastPathComponent)
+        if fixedURL.standardizedFileURL != sourceURL.standardizedFileURL {
+            StemErrorReporter.log("Using fixed source audio URL: provided=\(sourceURL.path), fixed=\(fixedURL.path)")
+        }
         var isDirectory: ObjCBool = false
-        guard fm.fileExists(atPath: source.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+        guard fm.fileExists(atPath: fixedURL.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
             let message = isDirectory.boolValue
-                ? "Source audio path is a folder, not a file: \(source.path)."
-                : "Source audio file is missing at \(source.path)."
+                ? "Source audio path is a folder, not a file: \(fixedURL.path). Provided source: \(sourceURL.path)."
+                : "Source audio file is missing at \(fixedURL.path). Provided source: \(sourceURL.path)."
             StemErrorReporter.log(message)
             throw StemSeparationError.conversionFailed(message)
         }
         let sourceSize: Int64
         do {
-            let attrs = try fm.attributesOfItem(atPath: source.path)
+            let attrs = try fm.attributesOfItem(atPath: fixedURL.path)
             sourceSize = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         } catch {
-            let message = StemErrorReporter.wrap(step: "Reading source audio attributes", error: error, context: source.path)
+            let message = StemErrorReporter.wrap(step: "Reading source audio attributes", error: error, context: fixedURL.path)
             throw StemSeparationError.conversionFailed(message)
         }
         guard sourceSize > 0 else {
-            let message = "The audio source file is empty (0 bytes) at \(source.path)."
+            let message = "The audio source file is empty (0 bytes) at \(fixedURL.path)."
             StemErrorReporter.log(message)
             throw StemSeparationError.conversionFailed(message)
         }
 
         let inputFile: AVAudioFile
         do {
-            inputFile = try AVAudioFile(forReading: source)
+            inputFile = try AVAudioFile(forReading: fixedURL)
         } catch {
-            let message = StemErrorReporter.wrap(step: "Opening source audio with AVAudioFile", error: error, context: source.path)
+            let message = StemErrorReporter.wrap(step: "Opening source audio with AVAudioFile", error: error, context: fixedURL.path)
             throw StemSeparationError.conversionFailed(message)
         }
         let inputFormat = inputFile.processingFormat
         let totalFrames = inputFile.length
-        StemErrorReporter.log("Opened source audio: \(source.lastPathComponent), \(inputFormat.sampleRate) Hz, \(inputFormat.channelCount) ch, format \(inputFormat.commonFormat.rawValue), frames \(totalFrames)")
+        StemErrorReporter.log("Opened source audio: \(fixedURL.lastPathComponent), \(inputFormat.sampleRate) Hz, \(inputFormat.channelCount) ch, format \(inputFormat.commonFormat.rawValue), frames \(totalFrames)")
         guard totalFrames > 0 else {
-            let message = "The audio file has zero frames: \(source.path)."
+            let message = "The audio file has zero frames: \(fixedURL.path)."
             StemErrorReporter.log(message)
             throw StemSeparationError.conversionFailed(message)
         }
         guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
-            let message = "The audio file has an invalid format (\(inputFormat.sampleRate) Hz, \(inputFormat.channelCount) channels) at \(source.path)."
+            let message = "The audio file has an invalid format (\(inputFormat.sampleRate) Hz, \(inputFormat.channelCount) channels) at \(fixedURL.path)."
             StemErrorReporter.log(message)
             throw StemSeparationError.conversionFailed(message)
         }
@@ -1105,7 +1112,7 @@ final class StemSeparationManager: NSObject, ObservableObject {
             try Task.checkCancellation()
             iterations += 1
             if iterations > 5_000_000 {
-                let message = "Audio conversion did not finish after \(iterations) steps for \(source.lastPathComponent)."
+                let message = "Audio conversion did not finish after \(iterations) steps for \(fixedURL.lastPathComponent)."
                 StemErrorReporter.log(message)
                 throw StemSeparationError.conversionFailed(message)
             }
@@ -1113,15 +1120,15 @@ final class StemSeparationManager: NSObject, ObservableObject {
             var conversionError: NSError?
             let status = converter.convert(to: outputBuffer, error: &conversionError, withInputFrom: inputBlock)
             if let readError = feedState.readError {
-                let message = StemErrorReporter.wrap(step: "Reading source audio during conversion", error: readError, context: source.path)
+                let message = StemErrorReporter.wrap(step: "Reading source audio during conversion", error: readError, context: fixedURL.path)
                 throw StemSeparationError.conversionFailed(message)
             }
             if let conversionError {
-                let message = StemErrorReporter.wrap(step: "Converting audio to 44.1 kHz stereo", error: conversionError, context: source.path)
+                let message = StemErrorReporter.wrap(step: "Converting audio to 44.1 kHz stereo", error: conversionError, context: fixedURL.path)
                 throw StemSeparationError.conversionFailed(message)
             }
             if status == .error {
-                let message = "AVAudioConverter returned an error without an NSError while converting \(source.path)."
+                let message = "AVAudioConverter returned an error without an NSError while converting \(fixedURL.path)."
                 StemErrorReporter.log(message)
                 throw StemSeparationError.conversionFailed(message)
             }
@@ -1148,7 +1155,7 @@ final class StemSeparationManager: NSObject, ObservableObject {
         }
 
         if totalOutputFrames == 0 {
-            let message = "Audio conversion produced zero frames for \(source.lastPathComponent)."
+            let message = "Audio conversion produced zero frames for \(fixedURL.lastPathComponent)."
             StemErrorReporter.log(message)
             throw StemSeparationError.conversionFailed(message)
         }
