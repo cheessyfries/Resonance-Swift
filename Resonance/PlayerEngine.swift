@@ -629,7 +629,9 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         let url = audioURLProvider(track)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            let message = "Audio file is missing for \(track.title) at \(url.path). Re-import the track to restore it."
+            let storedPath = track.rawAudioStoredPath
+            let cleanedRelativePath = track.canonicalAudioStoredPath
+            let message = "Audio file is missing for \(track.title). Stored path: \(storedPath). Cleaned relative path: \(cleanedRelativePath). Resolved URL: \(url.path). Re-import the track to restore it."
             playbackError = message
             NSLog("[Playback] %@", message)
             return
@@ -1045,7 +1047,13 @@ final class PlayerEngine: NSObject, ObservableObject {
 
         let url = audioURLProvider(track)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            NSLog("[Playback] Standby audio file is missing for %@ at %@", track.title, url.path)
+            NSLog(
+                "[Playback] Standby audio file is missing for %@. Stored path: %@. Cleaned relative path: %@. Resolved URL: %@",
+                track.title,
+                track.rawAudioStoredPath,
+                track.canonicalAudioStoredPath,
+                url.path
+            )
             return
         }
         let standbyIdx = 1 - activeDeck

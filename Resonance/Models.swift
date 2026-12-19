@@ -3,8 +3,9 @@ import Foundation
 // MARK: - Document path resolution
 
 /// Returns a path relative to the app's Documents directory.
-/// Strips a stale container prefix up to and including the first `/Documents/`,
-/// handles `file://` URLs, URL-encoded paths and leading slashes.
+/// Splits on `/Documents/` and keeps the last part so stale container prefixes
+/// and repeated doubled prefixes are removed. Handles `file://` URLs,
+/// URL-encoded paths, leading slashes and plain relative paths.
 func normalizeStoredRelativePath(_ rawPath: String) -> String {
     var path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !path.isEmpty else { return "" }
@@ -22,19 +23,14 @@ func normalizeStoredRelativePath(_ rawPath: String) -> String {
 
     path = path.replacingOccurrences(of: "\\", with: "/")
 
-    let isCanonicalRelative = path.hasPrefix("Resonance/") || path.hasPrefix("resonance/")
-    if !isCanonicalRelative {
-        if let range = path.range(of: "/Documents/", options: [.caseInsensitive]) {
-            // Use the first container marker only, so later folders named "Documents" stay intact.
-            path = String(path[range.upperBound...])
-        } else if path.lowercased().hasPrefix("documents/") {
-            path = String(path.dropFirst("Documents/".count))
-        } else if path.hasPrefix("/") {
-            path = String(path.drop(while: { $0 == "/" }))
-        }
+    let pieces = path.components(separatedBy: "/Documents/")
+    let relativePath = pieces.last ?? path
+    var cleanRelative = relativePath.hasPrefix("/") ? String(relativePath.dropFirst()) : relativePath
+    if cleanRelative.lowercased().hasPrefix("documents/") {
+        cleanRelative = String(cleanRelative.dropFirst("Documents/".count))
     }
 
-    let components = path.split(separator: "/")
+    let components = cleanRelative.split(separator: "/")
         .map(String.init)
         .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
     return components.joined(separator: "/")
@@ -43,12 +39,12 @@ func normalizeStoredRelativePath(_ rawPath: String) -> String {
 /// Resolves a stored audio path against the current app container.
 /// Always returns a URL inside the current Documents directory.
 func resolveAudioURL(for storedPath: String) -> URL {
-    let relative = normalizeStoredRelativePath(storedPath)
+    let normalized = normalizeStoredRelativePath(storedPath)
+    let relativePath = normalized.components(separatedBy: "/Documents/").last ?? normalized
+    let cleanRelative = relativePath.hasPrefix("/") ? String(relativePath.dropFirst()) : relativePath
     let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    guard !relative.isEmpty else { return docs }
-    return relative.split(separator: "/").reduce(docs) { partial, component in
-        partial.appendingPathComponent(String(component))
-    }
+    guard !cleanRelative.isEmpty else { return docs }
+    return docs.appendingPathComponent(cleanRelative)
 }
 
 /// Converts a file URL inside Documents into a relative path for storage.
@@ -128,18 +124,23 @@ struct Track: Codable, Identifiable, Hashable {
         return ext.isEmpty ? "Resonance/Audio/\(id)" : "Resonance/Audio/\(id).\(ext)"
     }
 
-    /// Relative path used for storage. Old absolute container paths are normalized on read.
-    var canonicalAudioStoredPath: String {
+    /// Original stored value before path normalization, used in error details.
+    var rawAudioStoredPath: String {
         if let stored = audioPath?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
-            let normalized = normalizeStoredRelativePath(stored)
-            if !normalized.isEmpty { return normalized }
+            return stored
         }
         return Track.defaultAudioStoredPath(id: id, fileExtension: fileExtension)
     }
 
+    /// Clean relative path used for storage. Old absolute or doubled container paths are normalized on read.
+    var canonicalAudioStoredPath: String {
+        let normalized = normalizeStoredRelativePath(rawAudioStoredPath)
+        return normalized.isEmpty ? Track.defaultAudioStoredPath(id: id, fileExtension: fileExtension) : normalized
+    }
+
     /// Always resolves against the current container's Documents directory.
     var resolvedAudioURL: URL {
-        resolveAudioURL(for: canonicalAudioStoredPath)
+        resolveAudioURL(for: rawAudioStoredPath)
     }
 
     var fileExtension: String {

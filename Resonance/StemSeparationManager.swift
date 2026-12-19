@@ -699,10 +699,15 @@ final class StemSeparationManager: NSObject, ObservableObject {
             }
             return
         }
-        let storedPath = track.canonicalAudioStoredPath
-        let resolvedAudioURL = resolveAudioURL(for: storedPath)
-        guard fm.fileExists(atPath: resolvedAudioURL.path) else {
-            let message = "AI stem separation failed: audio file is missing at \(resolvedAudioURL.path) (stored path: \(storedPath)). Re-import the track to restore it."
+        let originalStoredPath = track.rawAudioStoredPath
+        let cleanedRelativePath = normalizeStoredRelativePath(originalStoredPath)
+        let resolvedAudioURL = track.resolvedAudioURL
+        var isDirectory: ObjCBool = false
+        let exists = fm.fileExists(atPath: resolvedAudioURL.path, isDirectory: &isDirectory)
+        guard exists, !isDirectory.boolValue else {
+            let reason = isDirectory.boolValue ? "source audio path is a folder, not a file" : "audio file is missing"
+            let cleanedDisplay = cleanedRelativePath.isEmpty ? "(empty)" : cleanedRelativePath
+            let message = "AI stem separation failed: \(reason). Stored path: \(originalStoredPath). Cleaned relative path: \(cleanedDisplay). Resolved URL: \(resolvedAudioURL.path). Re-import the track to restore it."
             StemErrorReporter.log(message)
             onMain {
                 self.separatingTracks.remove(track.id)
@@ -725,7 +730,8 @@ final class StemSeparationManager: NSObject, ObservableObject {
                 try await self.runSeparation(
                     trackId: trackId,
                     sourceURL: resolvedAudioURL,
-                    storedPath: storedPath,
+                    originalStoredPath: originalStoredPath,
+                    cleanedRelativePath: cleanedRelativePath,
                     modelURL: modelURL
                 )
                 await MainActor.run {
@@ -755,10 +761,14 @@ final class StemSeparationManager: NSObject, ObservableObject {
         separationTasks[trackId] = task
     }
 
-    private func runSeparation(trackId: String, sourceURL: URL, storedPath: String, modelURL: URL) async throws {
-        StemErrorReporter.log("Separation started: track=\(trackId), source=\(sourceURL.path), stored=\(storedPath), model=\(modelURL.path)")
-        guard fm.fileExists(atPath: sourceURL.path) else {
-            let message = "Source audio file is missing at \(sourceURL.path) (stored path: \(storedPath)). Re-import the track to restore it."
+    private func runSeparation(trackId: String, sourceURL: URL, originalStoredPath: String, cleanedRelativePath: String, modelURL: URL) async throws {
+        let cleanedDisplay = cleanedRelativePath.isEmpty ? "(empty)" : cleanedRelativePath
+        StemErrorReporter.log("Separation started: track=\(trackId), source=\(sourceURL.path), stored=\(originalStoredPath), cleaned=\(cleanedDisplay), model=\(modelURL.path)")
+        var isDirectory: ObjCBool = false
+        let exists = fm.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory)
+        guard exists, !isDirectory.boolValue else {
+            let reason = isDirectory.boolValue ? "Source audio path is a folder, not a file" : "Source audio file is missing"
+            let message = "\(reason). Stored path: \(originalStoredPath). Cleaned relative path: \(cleanedDisplay). Resolved URL: \(sourceURL.path). Re-import the track to restore it."
             StemErrorReporter.log(message)
             throw StemSeparationError.conversionFailed(message)
         }
