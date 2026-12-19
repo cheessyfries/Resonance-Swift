@@ -60,8 +60,8 @@ final class StemSeparationManager: NSObject, ObservableObject {
 
     private override init() {
         super.init()
-        try? fm.createDirectory(at: stemModelsDir, withIntermediateDirectories: true)
-        try? fm.createDirectory(at: separatedStemsDir, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: stemModelsDirectory, withIntermediateDirectories: true)
+        try? fm.createDirectory(at: separatedStemsDirectory, withIntermediateDirectories: true)
         modelStatus = fm.fileExists(atPath: modelURL.path) ? .ready : .missing
         readyTracks = scanReadyTracks()
     }
@@ -272,7 +272,7 @@ final class StemSeparationManager: NSObject, ObservableObject {
                 let ext = url.pathExtension.lowercased()
                 let compiled: URL
                 if ext == "mlpackage" || ext == "mlmodel" {
-                    compiled = try MLModel.compileModel(at: url)
+                    compiled = try await MLModel.compileModel(at: url)
                 } else if ext == "mlmodelc" {
                     compiled = url
                 } else {
