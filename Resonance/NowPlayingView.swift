@@ -411,32 +411,23 @@ struct NowPlayingView: View {
                 Image(systemName: "mic.fill")
                     .font(.system(size: 11, weight: .bold))
                     .foregroundStyle(isFullKaraoke ? Color.accentColor : Color.white.opacity(0.75))
+                    .fixedSize(horizontal: true, vertical: false)
                 Text("Vocal Reduction")
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(0.5)
                     .foregroundStyle(.white.opacity(0.55))
-                Text(player.isUsingAIStems ? "AI Stems" : "Instant")
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(0.4)
-                    .foregroundStyle(player.isUsingAIStems ? Color.green : Color.white.opacity(0.7))
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill((player.isUsingAIStems ? Color.green : Color.white).opacity(0.14)))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                 Spacer(minLength: 4)
-                if isFullKaraoke {
-                    Text("Karaoke")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .tracking(0.5)
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Color.accentColor.opacity(0.45)))
-                }
                 Text("Vocal \(vocalPercent)%")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .font(.system(size: 12, weight: .bold))
+                    .monospacedDigit()
                     .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     .contentTransition(.numericText())
                     .animation(.easeOut(duration: 0.15), value: vocalPercent)
+                    .frame(width: 78, alignment: .trailing)
                 if isVocalReductionActive {
                     Button {
                         withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
@@ -447,13 +438,39 @@ struct NowPlayingView: View {
                         Text("Reset")
                             .font(.system(size: 10, weight: .bold))
                             .foregroundStyle(.white.opacity(0.8))
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 4)
                             .background(Capsule().fill(Color.white.opacity(0.12)))
                     }
                     .buttonStyle(.plain)
+                    .fixedSize(horizontal: true, vertical: false)
                     .accessibilityLabel("Reset vocal reduction")
                 }
+            }
+            HStack(spacing: 6) {
+                Text(player.isUsingAIStems ? "AI Stems" : "Instant")
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.4)
+                    .foregroundStyle(player.isUsingAIStems ? Color.green : Color.white.opacity(0.7))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(Capsule().fill((player.isUsingAIStems ? Color.green : Color.white).opacity(0.14)))
+                if isFullKaraoke {
+                    Text("Karaoke")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .tracking(0.5)
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.45)))
+                }
+                Spacer(minLength: 0)
             }
             HStack(spacing: 10) {
                 Image(systemName: "mic.fill")
@@ -492,7 +509,10 @@ struct NowPlayingView: View {
     private func stemControls(for track: Track) -> some View {
         let hasStems = stemManager.hasStems(for: track.id)
         let isSeparating = stemManager.separatingTracks.contains(track.id)
-        let progress = stemManager.separationProgress[track.id] ?? 0
+        let isDownloadingModel = stemManager.isDownloading
+        let progress: Double = isDownloadingModel
+            ? stemManager.modelDownloadProgress
+            : (stemManager.separationProgress[track.id] ?? 0)
         let error = stemManager.separationErrors[track.id]
         if hasStems {
             HStack(spacing: 6) {
