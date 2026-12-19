@@ -691,87 +691,99 @@ final class StemSeparationManager: NSObject, ObservableObject {
 
     // MARK: Separation
 
-    func separateStems(for track: Track) {
-        if hasStems(for: track.id) {
-            onMain {
-                self.readyTracks.insert(track.id)
-                self.stemsReadyPublisher.send(track.id)
-            }
-            return
-        }
-        let originalStoredPath = track.rawAudioStoredPath
-        let cleanedRelativePath = normalizeStoredRelativePath(originalStoredPath)
-        let resolvedAudioURL = track.resolvedAudioURL
+    private func resolveExistingStemSourceURL(_ providedURL: URL) -> (url: URL?, fallback: URL) {
+        let fallback = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Resonance/Audio")
+            .appendingPathComponent(providedURL.lastPathComponent)
         var isDirectory: ObjCBool = false
-        let exists = fm.fileExists(atPath: resolvedAudioURL.path, isDirectory: &isDirectory)
-        guard exists, !isDirectory.boolValue else {
-            let reason = isDirectory.boolValue ? "source audio path is a folder, not a file" : "audio file is missing"
-            let cleanedDisplay = cleanedRelativePath.isEmpty ? "(empty)" : cleanedRelativePath
-            let message = "AI stem separation failed: \(reason). Stored path: \(originalStoredPath). Cleaned relative path: \(cleanedDisplay). Resolved URL: \(resolvedAudioURL.path). Re-import the track to restore it."
-            StemErrorReporter.log(message)
+        if fm.fileExists(atPath: providedURL.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+            return (providedURL, fallback)
+        }
+        isDirectory = false
+        if fm.fileExists(atPath: fallback.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+            return (fallback, fallback)
+        }
+        return (nil, fallback)
+    }
+
+    func reportSeparationError(trackID: String, message: String) {
+        StemErrorReporter.log(message)
+        onMain {
+            self.separatingTracks.remove(trackID)
+            self.separationProgress[trackID] = nil
+            self.separationErrors[trackID] = message
+        }
+    }
+
+    func separateStems(url: URL, trackID: String) {
+        if hasStems(for: trackID) {
             onMain {
-                self.separatingTracks.remove(track.id)
-                self.separationProgress[track.id] = nil
-                self.separationErrors[track.id] = message
+                self.readyTracks.insert(trackID)
+                self.stemsReadyPublisher.send(trackID)
             }
             return
         }
-        if separatingTracks.contains(track.id) { return }
-        onMain {
-            self.separatingTracks.insert(track.id)
-            self.separationErrors[track.id] = nil
-            self.separationProgress[track.id] = 0
+        let resolution = resolveExistingStemSourceURL(url)
+        guard resolution.url != nil else {
+            let message = "AI stem separation failed: audio file is missing. Provided URL: \(url.path). Fallback path: \(resolution.fallback.path). Play the track again or re-import it."
+            reportSeparationError(trackID: trackID, message: message)
+            return
         }
-        let trackId = track.id
+        if let resolved = resolution.url, resolved.standardizedFileURL != url.standardizedFileURL {
+            StemErrorReporter.log("Stem separation source fallback selected: provided=\(url.path), fallback=\(resolved.path)")
+        }
+        if separatingTracks.contains(trackID) { return }
+        onMain {
+            self.separatingTracks.insert(trackID)
+            self.separationErrors[trackID] = nil
+            self.separationProgress[trackID] = 0
+        }
         let task = Task.detached(priority: .userInitiated) { [weak self] in
             guard let self else { return }
             do {
                 let modelURL = try await self.ensureModelDownloaded()
                 try await self.runSeparation(
-                    trackId: trackId,
-                    sourceURL: resolvedAudioURL,
-                    originalStoredPath: originalStoredPath,
-                    cleanedRelativePath: cleanedRelativePath,
+                    trackId: trackID,
+                    providedURL: url,
                     modelURL: modelURL
                 )
                 await MainActor.run {
-                    self.separatingTracks.remove(trackId)
-                    self.separationTasks[trackId] = nil
-                    self.separationProgress[trackId] = 1
-                    self.readyTracks.insert(trackId)
-                    self.stemsReadyPublisher.send(trackId)
+                    self.separatingTracks.remove(trackID)
+                    self.separationTasks[trackID] = nil
+                    self.separationProgress[trackID] = 1
+                    self.readyTracks.insert(trackID)
+                    self.stemsReadyPublisher.send(trackID)
                 }
             } catch is CancellationError {
-                StemErrorReporter.log("Stem separation cancelled for track \(trackId)")
+                StemErrorReporter.log("Stem separation cancelled for track \(trackID)")
                 await MainActor.run {
-                    self.separatingTracks.remove(trackId)
-                    self.separationTasks[trackId] = nil
-                    self.separationProgress[trackId] = nil
+                    self.separatingTracks.remove(trackID)
+                    self.separationTasks[trackID] = nil
+                    self.separationProgress[trackID] = nil
                 }
             } catch {
                 let message = StemErrorReporter.userMessage(for: error)
-                StemErrorReporter.log("Stem separation failed for track \(trackId): \(message)")
+                StemErrorReporter.log("Stem separation failed for track \(trackID): \(message)")
                 await MainActor.run {
-                    self.separatingTracks.remove(trackId)
-                    self.separationTasks[trackId] = nil
-                    self.separationErrors[trackId] = message
+                    self.separatingTracks.remove(trackID)
+                    self.separationTasks[trackID] = nil
+                    self.separationErrors[trackID] = message
                 }
             }
         }
-        separationTasks[trackId] = task
+        separationTasks[trackID] = task
     }
 
-    private func runSeparation(trackId: String, sourceURL: URL, originalStoredPath: String, cleanedRelativePath: String, modelURL: URL) async throws {
-        let cleanedDisplay = cleanedRelativePath.isEmpty ? "(empty)" : cleanedRelativePath
-        StemErrorReporter.log("Separation started: track=\(trackId), source=\(sourceURL.path), stored=\(originalStoredPath), cleaned=\(cleanedDisplay), model=\(modelURL.path)")
-        var isDirectory: ObjCBool = false
-        let exists = fm.fileExists(atPath: sourceURL.path, isDirectory: &isDirectory)
-        guard exists, !isDirectory.boolValue else {
-            let reason = isDirectory.boolValue ? "Source audio path is a folder, not a file" : "Source audio file is missing"
-            let message = "\(reason). Stored path: \(originalStoredPath). Cleaned relative path: \(cleanedDisplay). Resolved URL: \(sourceURL.path). Re-import the track to restore it."
+    private func runSeparation(trackId: String, providedURL: URL, modelURL: URL) async throws {
+        let resolution = resolveExistingStemSourceURL(providedURL)
+        let fallbackURL = resolution.fallback
+        guard let sourceURL = resolution.url else {
+            let message = "Source audio file is missing. Provided URL: \(providedURL.path). Fallback path: \(fallbackURL.path). Play the track again or re-import it."
             StemErrorReporter.log(message)
             throw StemSeparationError.conversionFailed(message)
         }
+        let usedFallback = sourceURL.standardizedFileURL != providedURL.standardizedFileURL
+        StemErrorReporter.log("Separation started: track=\(trackId), source=\(sourceURL.path), provided=\(providedURL.path), fallback=\(fallbackURL.path), usedFallback=\(usedFallback), model=\(modelURL.path)")
         let staging = fm.temporaryDirectory.appendingPathComponent("stems-\(trackId)-\(UUID().uuidString)", isDirectory: true)
         do {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)

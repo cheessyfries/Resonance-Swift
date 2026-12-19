@@ -28,6 +28,25 @@ final class PlayerEngine: NSObject, ObservableObject {
     /// True while the current track plays from cached AI stems.
     @Published private(set) var isUsingAIStems = false
     private(set) var isSeeking = false
+    private let currentAudioURLStateLock = NSLock()
+    private var storedCurrentAudioURL: URL?
+
+    /// Thread-safe live URL that was successfully opened for the current track.
+    var currentAudioURL: URL? {
+        currentAudioURLStateLock.lock()
+        defer { currentAudioURLStateLock.unlock() }
+        return storedCurrentAudioURL
+    }
+
+    private func updateCurrentAudioURL(_ url: URL?) {
+        currentAudioURLStateLock.lock()
+        let changed = storedCurrentAudioURL != url
+        storedCurrentAudioURL = url
+        currentAudioURLStateLock.unlock()
+        if changed {
+            NSLog("[Playback] Live source URL: %@", url?.path ?? "nil")
+        }
+    }
 
     var tracksProvider: (() -> [Track]) = { [] }
     var audioURLProvider: ((Track) -> URL) = { $0.resolvedAudioURL }
@@ -77,6 +96,7 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     private var activeFile: AVAudioFile?
     private var standbyFile: AVAudioFile?
+    private var standbyAudioURL: URL?
     private var activeFileSampleRate: Double = 44100
     private var activeFileFrameCount: AVAudioFramePosition = 0
     private var activeStemSampleRate: Double = 44100
@@ -443,6 +463,7 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     func seek(to seconds: Double) {
         guard loadedTrackId != nil else { return }
+        if let liveURL = currentAudioURL { updateCurrentAudioURL(liveURL) }
         let upper = duration > 0 ? duration : seconds
         let clamped = max(0, min(seconds, upper))
         vocalRemoverState.requestFilterReset()
@@ -580,6 +601,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             stopStemDeck(1)
             activeNodeScheduled = false
             activeFile = nil
+            updateCurrentAudioURL(nil)
             usingStems = false
             isUsingAIStems = false
             vocalRemoverState.requestFilterReset()
@@ -605,6 +627,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         stopStemDeck(1)
         activeNodeScheduled = false
         activeFile = nil
+        updateCurrentAudioURL(nil)
         usingStems = false
         isUsingAIStems = false
         vocalRemoverState.requestFilterReset()
@@ -622,19 +645,40 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     // MARK: File loading and scheduling
 
+    /// Resolves the playback URL and falls back to Documents/Resonance/Audio/<lastPathComponent>
+    /// when the provider URL is gone.
+    private func resolvedPlaybackURL(for track: Track) -> (url: URL?, primary: URL, fallback: URL) {
+        let primary = audioURLProvider(track)
+        let fallback = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Resonance/Audio")
+            .appendingPathComponent(primary.lastPathComponent)
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: primary.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+            return (primary, primary, fallback)
+        }
+        isDirectory = false
+        if FileManager.default.fileExists(atPath: fallback.path, isDirectory: &isDirectory), !isDirectory.boolValue {
+            return (fallback, primary, fallback)
+        }
+        return (nil, primary, fallback)
+    }
+
     private func loadAndPlay(trackId: String, autoplay: Bool) {
         guard let track = track(withId: trackId) else {
             playbackError = "Track not found."
             return
         }
-        let url = audioURLProvider(track)
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        let resolution = resolvedPlaybackURL(for: track)
+        guard let url = resolution.url else {
             let storedPath = track.rawAudioStoredPath
             let cleanedRelativePath = track.canonicalAudioStoredPath
-            let message = "Audio file is missing for \(track.title). Stored path: \(storedPath). Cleaned relative path: \(cleanedRelativePath). Resolved URL: \(url.path). Re-import the track to restore it."
+            let message = "Audio file is missing for \(track.title). Stored path: \(storedPath). Cleaned relative path: \(cleanedRelativePath). Primary URL: \(resolution.primary.path). Fallback URL: \(resolution.fallback.path). Re-import the track to restore it."
             playbackError = message
             NSLog("[Playback] %@", message)
             return
+        }
+        if url != resolution.primary {
+            NSLog("[Playback] Using fallback audio URL for %@: %@ (primary was %@)", track.title, url.path, resolution.primary.path)
         }
         cancelStandby()
         let deckIdx = activeDeck
@@ -656,6 +700,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             stopStemDeck(1)
             activeNodeScheduled = false
             activeFile = nil
+            updateCurrentAudioURL(nil)
             usingStems = false
             isUsingAIStems = false
             isPlaying = false
@@ -666,6 +711,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         let sampleRate = file.processingFormat.sampleRate > 0 ? file.processingFormat.sampleRate : 44100
         activeFile = file
+        updateCurrentAudioURL(url)
         activeFileSampleRate = sampleRate
         activeFileFrameCount = file.length
         activeStartFrame = 0
@@ -684,6 +730,7 @@ final class PlayerEngine: NSObject, ObservableObject {
                 try loadStemDeck(index: activeStemDeck, trackId: trackId, startFrame: 0, startTime: nil)
                 usingStems = true
                 isUsingAIStems = true
+                updateCurrentAudioURL(url)
                 activeNodeScheduled = false
                 duration = Double(activeStemFrameCount) / max(1, activeStemSampleRate)
                 applyStemVolumes(index: activeStemDeck, factor: 1)
@@ -908,6 +955,7 @@ final class PlayerEngine: NSObject, ObservableObject {
               StemSeparationManager.shared.hasStems(for: trackId) else { return }
         let wasPlaying = isPlaying
         let time = currentTime
+        let liveSourceURL = currentAudioURL
         cancelStandby()
         let oldDeck = activeDeck
         stopNode(oldDeck)
@@ -930,6 +978,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         usingStems = true
         isUsingAIStems = true
+        updateCurrentAudioURL(liveSourceURL)
         duration = Double(activeStemFrameCount) / max(1, activeStemSampleRate)
         applyStemVolumes(index: activeStemDeck, factor: 1)
         if wasPlaying {
@@ -1029,6 +1078,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         guard !standbyLoading, let nextId = nextTrackId(), nextId != loadedTrackId else { return }
         if standbyTrackId == nextId { return }
         guard let track = track(withId: nextId) else { return }
+        let resolution = resolvedPlaybackURL(for: track)
 
         if StemSeparationManager.shared.hasStems(for: nextId) {
             let standbyStemIdx = 1 - activeStemDeck
@@ -1039,27 +1089,32 @@ final class PlayerEngine: NSObject, ObservableObject {
                 standbyStemDeckIndex = standbyStemIdx
                 standbyDeckIndex = 1 - activeDeck
                 standbyFile = nil
+                standbyAudioURL = resolution.url
                 return
             } catch {
                 // Fall back to the original file for this track.
             }
         }
 
-        let url = audioURLProvider(track)
-        guard FileManager.default.fileExists(atPath: url.path) else {
+        guard let url = resolution.url else {
             NSLog(
-                "[Playback] Standby audio file is missing for %@. Stored path: %@. Cleaned relative path: %@. Resolved URL: %@",
+                "[Playback] Standby audio file is missing for %@. Stored path: %@. Cleaned relative path: %@. Primary URL: %@. Fallback URL: %@",
                 track.title,
                 track.rawAudioStoredPath,
                 track.canonicalAudioStoredPath,
-                url.path
+                resolution.primary.path,
+                resolution.fallback.path
             )
             return
+        }
+        if url != resolution.primary {
+            NSLog("[Playback] Using fallback standby audio URL for %@: %@ (primary was %@)", track.title, url.path, resolution.primary.path)
         }
         let standbyIdx = 1 - activeDeck
         do {
             let file = try AVAudioFile(forReading: url)
             standbyFile = file
+            standbyAudioURL = url
             standbyTrackId = nextId
             standbyIsStems = false
             standbyDeckIndex = standbyIdx
@@ -1068,6 +1123,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             scheduleFile(file, onNode: standbyIdx, startingFrame: 0)
         } catch {
             standbyFile = nil
+            standbyAudioURL = nil
             standbyTrackId = nil
             standbyIsStems = false
         }
@@ -1080,6 +1136,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         standbyLoading = false
         standbyTrackId = nil
         standbyFile = nil
+        standbyAudioURL = nil
         standbyIsStems = false
         stopNode(1 - activeDeck)
         stopStemDeck(1 - activeStemDeck)
@@ -1142,6 +1199,7 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     private func completeTransition(toTrackId trackId: String) {
         guard let track = track(withId: trackId) else { return }
+        let newAudioURL = standbyAudioURL
         fadeTimer?.invalidate()
         fadeTimer = nil
         let oldIsStems = usingStems
@@ -1211,12 +1269,14 @@ final class PlayerEngine: NSObject, ObservableObject {
 
         standbyTrackId = nil
         standbyLoading = false
+        standbyAudioURL = nil
         standbyIsStems = false
         crossfadeStarted = false
         vocalRemoverState.requestFilterReset()
         queueIndex = activeQueue.firstIndex(of: trackId) ?? queueIndex
         loadedTrackId = trackId
         currentTrackId = trackId
+        updateCurrentAudioURL(newAudioURL)
         setCurrentTime(0)
         isPlaying = true
         updateNowPlaying()

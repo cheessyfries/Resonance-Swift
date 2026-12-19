@@ -543,7 +543,14 @@ struct NowPlayingView: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    stemManager.separateStems(for: track)
+                    if let liveURL = player.currentAudioURL {
+                        stemManager.separateStems(url: liveURL, trackID: track.id)
+                    } else {
+                        stemManager.reportSeparationError(
+                            trackID: track.id,
+                            message: "AI stem separation failed: the player has no live audio URL for this track. Play the track first, then try again."
+                        )
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "wand.and.stars")
