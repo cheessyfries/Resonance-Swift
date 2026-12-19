@@ -314,7 +314,6 @@ final class AppModel: ObservableObject {
     func deleteTrack(trackId: String) {
         guard let target = tracks.first(where: { $0.id == trackId }) else { return }
         player.removeTrackFromEngine(trackId: trackId)
-        StemSeparationManager.shared.removeStems(for: trackId)
         store.deleteFiles(for: target)
         tracks.removeAll { $0.id == trackId }
         store.saveTracks(tracks)
@@ -327,7 +326,6 @@ final class AppModel: ObservableObject {
     func clearAllMusic() {
         if player.isPlaying { player.pause() }
         player.stopAndClear()
-        StemSeparationManager.shared.removeAllStems()
         store.clearAllFiles()
         tracks = []
         selectedAlbumKey = nil

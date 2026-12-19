@@ -3,9 +3,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
-    @ObservedObject private var stemManager = StemSeparationManager.shared
     @State private var showClearConfirm = false
-    @State private var isShowingModelPicker = false
 
     private let crossfadeOptions: [(String, Double)] = [("Off", 0), ("3s", 3), ("6s", 6)]
     private let skipOptions: [Int] = [5, 10, 15, 30]
@@ -109,105 +107,6 @@ struct SettingsView: View {
                         .foregroundStyle(.white.opacity(0.5))
                 }
 
-                settingsCard(title: "AI Stem Separation", icon: "wand.and.stars") {
-                    HStack(spacing: 12) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Spleeter 2-Stem Model")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                            Text(stemManager.modelStatusText)
-                                .font(.system(size: 12))
-                                .foregroundStyle(.white.opacity(0.5))
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Spacer(minLength: 8)
-                        if stemManager.hasModel {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 18, weight: .semibold))
-                                .foregroundStyle(Color.green)
-                        }
-                    }
-                    if case .downloading(let progress) = stemManager.modelStatus {
-                        ProgressView(value: max(0, min(1, progress)))
-                            .tint(Color.accentColor)
-                    }
-                    divider
-                    HStack(spacing: 10) {
-                        Button {
-                            stemManager.startModelDownload(force: stemManager.hasModel)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.down.circle")
-                                Text(stemManager.hasModel ? "Re-download" : "Download Model")
-                            }
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.accentColor.opacity(0.35)))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(stemManager.isDownloading)
-                        .opacity(stemManager.isDownloading ? 0.5 : 1)
-
-                        Button {
-                            isShowingModelPicker = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "folder")
-                                Text("Import Model…")
-                            }
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.85))
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 10)
-                            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.09)))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                    if let message = stemManager.importMessage {
-                        Text(message)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.65))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let error = stemManager.modelDownloadError {
-                        Text(error)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(Color.red.opacity(0.9))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Text("Downloads about 36 MB on first use. Accepts .mlmodelc, .mlpackage or .mlmodel files.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(.white.opacity(0.45))
-                        .fixedSize(horizontal: false, vertical: true)
-                    divider
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Cached Stems")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                            Text("\(stemManager.readyTracks.count) \(stemManager.readyTracks.count == 1 ? "track" : "tracks") ready for AI playback")
-                                .font(.system(size: 12))
-                                .foregroundStyle(.white.opacity(0.5))
-                        }
-                        Spacer()
-                        Button {
-                            stemManager.removeAllStems()
-                        } label: {
-                            Text("Clear")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(.white.opacity(0.8))
-                                .padding(.horizontal, 10)
-                                .padding(.vertical, 6)
-                                .background(Capsule().fill(Color.white.opacity(0.1)))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(stemManager.readyTracks.isEmpty)
-                        .opacity(stemManager.readyTracks.isEmpty ? 0.4 : 1)
-                    }
-                }
-
                 settingsCard(title: "Library", icon: "internaldrive") {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -258,18 +157,6 @@ struct SettingsView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("All imported songs, artwork and playback state will be removed from this device.")
-        }
-        .sheet(isPresented: $isShowingModelPicker) {
-            StemModelDocumentPicker(
-                onPick: { url in
-                    isShowingModelPicker = false
-                    stemManager.importModel(from: url)
-                },
-                onCancel: {
-                    isShowingModelPicker = false
-                }
-            )
-            .ignoresSafeArea()
         }
     }
 

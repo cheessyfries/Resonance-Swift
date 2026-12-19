@@ -3,7 +3,7 @@ import AVFoundation
 import AudioToolbox
 
 /// Thread-safe vocal reduction control shared with the real-time render block.
-/// `vocalReduction` is 0.0 for the original stereo mix and 1.0 for full mid cancellation.
+/// `vocalReduction` is 0.0 for the original stereo mix and 1.0 for full center cancellation.
 final class VocalRemoverState {
     private let lock = NSLock()
     private var reductionValue: Double = 0
@@ -60,7 +60,7 @@ private struct BiquadCoefficients {
     var a1: Double = 0
     var a2: Double = 0
 
-    static func lowPass(cutoff: Double, sampleRate: Double, q: Double = 0.7071067811865476) -> BiquadCoefficients {
+    static func lowPass(cutoff: Double, sampleRate: Double, q: Double = 0.7071) -> BiquadCoefficients {
         let fs = max(1, sampleRate)
         let fc = max(10, min(cutoff, fs * 0.45))
         let w0 = 2.0 * Double.pi * fc / fs
@@ -74,28 +74,70 @@ private struct BiquadCoefficients {
         let a2 = 1.0 - alpha
         return BiquadCoefficients(b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0)
     }
+
+    static func highPass(cutoff: Double, sampleRate: Double, q: Double = 0.7071) -> BiquadCoefficients {
+        let fs = max(1, sampleRate)
+        let fc = max(10, min(cutoff, fs * 0.45))
+        let w0 = 2.0 * Double.pi * fc / fs
+        let cw = cos(w0)
+        let alpha = sin(w0) / (2.0 * q)
+        let a0 = 1.0 + alpha
+        let b0 = (1.0 + cw) / 2.0
+        let b1 = -(1.0 + cw)
+        let b2 = (1.0 + cw) / 2.0
+        let a1 = -2.0 * cw
+        let a2 = 1.0 - alpha
+        return BiquadCoefficients(b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0)
+    }
 }
 
-/// Real-time stereo Mid/Side vocal cancellation.
-/// A Linkwitz-Riley 4th-order low-pass at 180 Hz (two cascaded biquad low-pass sections,
-/// Q = 0.7071) splits the lows. The high band is `input - low`, so low + high equals the
-/// original signal exactly and reduction 0.0 is the untouched stereo mix.
+/// Direct-form biquad section state.
+private struct BiquadState {
+    var z1: Double = 0
+    var z2: Double = 0
+
+    mutating func process(_ input: Double, _ c: BiquadCoefficients) -> Double {
+        let output = c.b0 * input + z1
+        z1 = c.b1 * input - c.a1 * output + z2
+        z2 = c.b2 * input - c.a2 * output
+        return output
+    }
+}
+
+/// Two cascaded biquad sections form a Linkwitz-Riley 4th-order filter.
+private struct CascadeState {
+    var first = BiquadState()
+    var second = BiquadState()
+
+    mutating func process(_ input: Double, _ c: BiquadCoefficients) -> Double {
+        let stage1 = first.process(input, c)
+        return second.process(stage1, c)
+    }
+
+    mutating func reset() {
+        first = BiquadState()
+        second = BiquadState()
+    }
+}
+
+/// Real-time stereo 3-band vocal band-stop.
+/// Low band: Linkwitz-Riley 4th-order low-pass at 180 Hz, passed in full stereo.
+/// High band: Linkwitz-Riley 4th-order high-pass at 4,500 Hz, passed in full stereo.
+/// Mid band: input minus low minus high, so low + mid + high equals the input exactly at 0.0.
+/// Mid/Side cancellation applies only to the mid band, scaled by the reduction amount.
 final class VocalRemoverDSP {
     private let state: VocalRemoverState
     private var lowPass = BiquadCoefficients()
-    // Per-channel state for the two cascaded low-pass sections.
-    private var l1z1: Double = 0
-    private var l1z2: Double = 0
-    private var l2z1: Double = 0
-    private var l2z2: Double = 0
-    private var r1z1: Double = 0
-    private var r1z2: Double = 0
-    private var r2z1: Double = 0
-    private var r2z2: Double = 0
+    private var highPass = BiquadCoefficients()
+    private var lowLeftFilters = CascadeState()
+    private var lowRightFilters = CascadeState()
+    private var highLeftFilters = CascadeState()
+    private var highRightFilters = CascadeState()
     private var currentReduction: Double = 0
     private var lastGeneration: UInt64 = 0
 
-    static let crossoverHz: Double = 180
+    static let lowCrossoverHz: Double = 180
+    static let highCrossoverHz: Double = 4500
 
     init(state: VocalRemoverState) {
         self.state = state
@@ -103,7 +145,8 @@ final class VocalRemoverDSP {
 
     func configure(sampleRate: Double) {
         let fs = sampleRate > 0 ? sampleRate : 44100
-        lowPass = BiquadCoefficients.lowPass(cutoff: Self.crossoverHz, sampleRate: fs)
+        lowPass = BiquadCoefficients.lowPass(cutoff: Self.lowCrossoverHz, sampleRate: fs)
+        highPass = BiquadCoefficients.highPass(cutoff: Self.highCrossoverHz, sampleRate: fs)
         resetFilters()
         let snap = state.snapshot()
         currentReduction = snap.reduction
@@ -111,155 +154,128 @@ final class VocalRemoverDSP {
     }
 
     private func resetFilters() {
-        l1z1 = 0
-        l1z2 = 0
-        l2z1 = 0
-        l2z2 = 0
-        r1z1 = 0
-        r1z2 = 0
-        r2z1 = 0
-        r2z2 = 0
+        lowLeftFilters.reset()
+        lowRightFilters.reset()
+        highLeftFilters.reset()
+        highRightFilters.reset()
+    }
+
+    /// Reads the thread-safe control state and returns the target reduction for this buffer.
+    private func prepareForBuffer() -> (target: Double, shouldProcess: Bool) {
+        let snap = state.snapshot()
+        if snap.generation != lastGeneration {
+            lastGeneration = snap.generation
+            resetFilters()
+            currentReduction = snap.reduction
+        }
+        if snap.bypass {
+            currentReduction = snap.reduction
+            return (snap.reduction, false)
+        }
+        let target = snap.reduction
+        // At 0.0 the buffer stays untouched and equals the original stereo mix.
+        if target <= 0.000001 && currentReduction <= 0.000001 {
+            currentReduction = 0
+            return (0, false)
+        }
+        return (target, true)
     }
 
     func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) {
         guard frames > 0 else { return }
-        let snap = state.snapshot()
-        if snap.bypass {
-            currentReduction = snap.reduction
-            lastGeneration = snap.generation
-            return
-        }
-        let target = snap.reduction
-        if snap.generation != lastGeneration {
-            lastGeneration = snap.generation
-            resetFilters()
-            currentReduction = target
-        }
-        // At 0.0 the buffer is left untouched, so the output equals the original stereo mix.
-        if target <= 0.000001 && currentReduction <= 0.000001 {
-            currentReduction = 0
-            return
-        }
+        let prep = prepareForBuffer()
+        guard prep.shouldProcess else { return }
+        let target = prep.target
         let step = (target - currentReduction) / Double(frames)
-        let c = lowPass
-        var l1z1 = self.l1z1
-        var l1z2 = self.l1z2
-        var l2z1 = self.l2z1
-        var l2z2 = self.l2z2
-        var r1z1 = self.r1z1
-        var r1z2 = self.r1z2
-        var r2z1 = self.r2z1
-        var r2z2 = self.r2z2
+        let lowC = lowPass
+        let highC = highPass
+        var lowLState = lowLeftFilters
+        var lowRState = lowRightFilters
+        var highLState = highLeftFilters
+        var highRState = highRightFilters
         var gain = currentReduction
+
         for i in 0..<frames {
             let inL = Double(left[i])
             let inR = Double(right[i])
 
-            // LR4 low-pass: two cascaded 2nd-order low-pass sections per channel.
-            let lStage1 = c.b0 * inL + l1z1
-            l1z1 = c.b1 * inL - c.a1 * lStage1 + l1z2
-            l1z2 = c.b2 * inL - c.a2 * lStage1
-            let lowL = c.b0 * lStage1 + l2z1
-            l2z1 = c.b1 * lStage1 - c.a1 * lowL + l2z2
-            l2z2 = c.b2 * lStage1 - c.a2 * lowL
+            // Full-stereo low band below 180 Hz (two cascaded Q = 0.7071 low-pass sections).
+            let lowL = lowLState.process(inL, lowC)
+            let lowR = lowRState.process(inR, lowC)
 
-            let rStage1 = c.b0 * inR + r1z1
-            r1z1 = c.b1 * inR - c.a1 * rStage1 + r1z2
-            r1z2 = c.b2 * inR - c.a2 * rStage1
-            let lowR = c.b0 * rStage1 + r2z1
-            r2z1 = c.b1 * rStage1 - c.a1 * lowR + r2z2
-            r2z2 = c.b2 * rStage1 - c.a2 * lowR
+            // Full-stereo high band above 4,500 Hz (two cascaded Q = 0.7071 high-pass sections).
+            let highL = highLState.process(inL, highC)
+            let highR = highRState.process(inR, highC)
 
-            // Complementary high band: high = input - low, so low + high == input.
-            let highL = inL - lowL
-            let highR = inR - lowR
-            let side = (highL - highR) * 0.5
-            let mid = (highL + highR) * 0.5
+            // Vocal mid band. Subtract low and high so all three bands sum to the input.
+            let midL = inL - lowL - highL
+            let midR = inR - lowR - highR
+
+            let mid = (midL + midR) * 0.5
+            let sideL = midL - mid
+            let sideR = midR - mid
             let midGain = 1.0 - gain
-            let outL = lowL + side + mid * midGain
-            let outR = lowR - side + mid * midGain
+            let processedMidL = mid * midGain + sideL
+            let processedMidR = mid * midGain + sideR
+
+            let outL = lowL + processedMidL + highL
+            let outR = lowR + processedMidR + highR
             left[i] = Float(max(-1.0, min(1.0, outL)))
             right[i] = Float(max(-1.0, min(1.0, outR)))
             gain += step
         }
-        self.l1z1 = l1z1
-        self.l1z2 = l1z2
-        self.l2z1 = l2z1
-        self.l2z2 = l2z2
-        self.r1z1 = r1z1
-        self.r1z2 = r1z2
-        self.r2z1 = r2z1
-        self.r2z2 = r2z2
+
+        lowLeftFilters = lowLState
+        lowRightFilters = lowRState
+        highLeftFilters = highLState
+        highRightFilters = highRState
         currentReduction = target
     }
 
     func processInterleaved(samples: UnsafeMutablePointer<Float>, channelStride: Int, frames: Int) {
-        guard frames > 0, channelStride >= 2 else { return }
-        let snap = state.snapshot()
-        if snap.bypass {
-            currentReduction = snap.reduction
-            lastGeneration = snap.generation
-            return
-        }
-        let target = snap.reduction
-        if snap.generation != lastGeneration {
-            lastGeneration = snap.generation
-            resetFilters()
-            currentReduction = target
-        }
-        if target <= 0.000001 && currentReduction <= 0.000001 {
-            currentReduction = 0
-            return
-        }
+        guard frames > 0, channelStride == 2 else { return }
+        let prep = prepareForBuffer()
+        guard prep.shouldProcess else { return }
+        let target = prep.target
         let step = (target - currentReduction) / Double(frames)
-        let c = lowPass
-        var l1z1 = self.l1z1
-        var l1z2 = self.l1z2
-        var l2z1 = self.l2z1
-        var l2z2 = self.l2z2
-        var r1z1 = self.r1z1
-        var r1z2 = self.r1z2
-        var r2z1 = self.r2z1
-        var r2z2 = self.r2z2
+        let lowC = lowPass
+        let highC = highPass
+        var lowLState = lowLeftFilters
+        var lowRState = lowRightFilters
+        var highLState = highLeftFilters
+        var highRState = highRightFilters
         var gain = currentReduction
+
         for i in 0..<frames {
             let base = i * channelStride
             let inL = Double(samples[base])
             let inR = Double(samples[base + 1])
 
-            let lStage1 = c.b0 * inL + l1z1
-            l1z1 = c.b1 * inL - c.a1 * lStage1 + l1z2
-            l1z2 = c.b2 * inL - c.a2 * lStage1
-            let lowL = c.b0 * lStage1 + l2z1
-            l2z1 = c.b1 * lStage1 - c.a1 * lowL + l2z2
-            l2z2 = c.b2 * lStage1 - c.a2 * lowL
+            let lowL = lowLState.process(inL, lowC)
+            let lowR = lowRState.process(inR, lowC)
+            let highL = highLState.process(inL, highC)
+            let highR = highRState.process(inR, highC)
 
-            let rStage1 = c.b0 * inR + r1z1
-            r1z1 = c.b1 * inR - c.a1 * rStage1 + r1z2
-            r1z2 = c.b2 * inR - c.a2 * rStage1
-            let lowR = c.b0 * rStage1 + r2z1
-            r2z1 = c.b1 * rStage1 - c.a1 * lowR + r2z2
-            r2z2 = c.b2 * rStage1 - c.a2 * lowR
-
-            let highL = inL - lowL
-            let highR = inR - lowR
-            let side = (highL - highR) * 0.5
-            let mid = (highL + highR) * 0.5
+            let midL = inL - lowL - highL
+            let midR = inR - lowR - highR
+            let mid = (midL + midR) * 0.5
+            let sideL = midL - mid
+            let sideR = midR - mid
             let midGain = 1.0 - gain
-            let outL = lowL + side + mid * midGain
-            let outR = lowR - side + mid * midGain
+            let processedMidL = mid * midGain + sideL
+            let processedMidR = mid * midGain + sideR
+
+            let outL = lowL + processedMidL + highL
+            let outR = lowR + processedMidR + highR
             samples[base] = Float(max(-1.0, min(1.0, outL)))
             samples[base + 1] = Float(max(-1.0, min(1.0, outR)))
             gain += step
         }
-        self.l1z1 = l1z1
-        self.l1z2 = l1z2
-        self.l2z1 = l2z1
-        self.l2z2 = l2z2
-        self.r1z1 = r1z1
-        self.r1z2 = r1z2
-        self.r2z1 = r2z1
-        self.r2z2 = r2z2
+
+        lowLeftFilters = lowLState
+        lowRightFilters = lowRState
+        highLeftFilters = highLState
+        highRightFilters = highRState
         currentReduction = target
     }
 }
@@ -282,7 +298,7 @@ private let vocalRemoverComponentDescription = AudioComponentDescription(
     componentFlagsMask: 0
 )
 
-/// In-process AUAudioUnit that runs the Mid/Side render block inside AVAudioEngine.
+/// In-process AUAudioUnit that runs the 3-band Mid/Side render block inside AVAudioEngine.
 final class VocalRemoverAudioUnit: AUAudioUnit {
     let inputBus: AUAudioUnitBus
     let outputBus: AUAudioUnitBus
@@ -346,7 +362,7 @@ final class VocalRemoverEffectNode: AVAudioUnitEffect {
             if status != noErr { return status }
             let frames = Int(frameCount)
             let buffers = UnsafeMutableAudioBufferListPointer(outputData)
-            if buffers.count >= 2,
+            if buffers.count == 2,
                buffers[0].mNumberChannels == 1,
                buffers[1].mNumberChannels == 1,
                let lRaw = buffers[0].mData,
@@ -355,16 +371,16 @@ final class VocalRemoverEffectNode: AVAudioUnitEffect {
                 let right = rRaw.assumingMemoryBound(to: Float.self)
                 dsp.process(left: left, right: right, frames: frames)
             } else if buffers.count == 1,
-                      buffers[0].mNumberChannels >= 2,
+                      buffers[0].mNumberChannels == 2,
                       let raw = buffers[0].mData {
                 let samples = raw.assumingMemoryBound(to: Float.self)
                 dsp.processInterleaved(
                     samples: samples,
-                    channelStride: Int(buffers[0].mNumberChannels),
+                    channelStride: 2,
                     frames: frames
                 )
             }
-            // Mono or other layouts pass through untouched.
+            // Mono and other non-stereo layouts pass through untouched.
             return noErr
         }
     }
