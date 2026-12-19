@@ -70,7 +70,6 @@ final class AppModel: ObservableObject {
         player.audioURLProvider = { [weak self] track in self?.store.audioURL(for: track) ?? track.resolvedAudioURL }
         player.artworkProvider = { [weak self] track in self?.store.artworkImage(named: track.artworkName) }
         player.onTrackPlayed = { [weak self] id in self?.handleTrackPlayed(id) }
-        player.setEQ(enabled: prefs.eqEnabled, gains: prefs.eqGains)
 
         if let last = prefs.lastTrackId, tracks.contains(where: { $0.id == last }) {
             let queue = tracks.sorted { $0.addedAt > $1.addedAt }.map { $0.id }
@@ -501,18 +500,6 @@ final class AppModel: ObservableObject {
 
     func toggleWordSync() {
         prefs.wordSyncEnabled.toggle()
-        savePrefs()
-    }
-
-    func toggleEqEnabled() {
-        prefs.eqEnabled.toggle()
-        player.setEQ(enabled: prefs.eqEnabled, gains: prefs.eqGains)
-        savePrefs()
-    }
-
-    func updateEqGains(_ gains: [Double]) {
-        prefs.eqGains = Preferences.normalizeEqGains(gains)
-        player.setEQ(enabled: prefs.eqEnabled, gains: prefs.eqGains)
         savePrefs()
     }
 

@@ -5,26 +5,11 @@ import AVKit
 struct NowPlayingView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
-    @State private var showEQ = false
     @State private var isShowingLyrics = false
     @State private var isShowingLyricsFilePicker = false
     @State private var lyricsImportError: String?
-    @State private var isShowingVocalReduction = false
-    @State private var lastVocalReduction: Double = 0.5
 
     private var track: Track? { model.currentTrack }
-    private var isVocalReductionActive: Bool { player.vocalReduction > 0.001 }
-    private var isFullKaraoke: Bool { player.vocalReduction >= 0.999 }
-    private var vocalPercent: Int { Int(((1.0 - player.vocalReduction) * 100.0).rounded()) }
-    private var vocalReductionBinding: Binding<Double> {
-        Binding(
-            get: { player.vocalReduction },
-            set: { newValue in
-                if newValue > 0.02 { lastVocalReduction = newValue }
-                player.setVocalReduction(newValue)
-            }
-        )
-    }
 
     var body: some View {
         ZStack {
@@ -43,13 +28,6 @@ struct NowPlayingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
         .simultaneousGesture(leadingEdgeSwipeGesture)
-        .sheet(isPresented: $showEQ) {
-            EqualizerSheet()
-                .environmentObject(model)
-                .presentationDetents([.height(480)])
-                .presentationDragIndicator(.visible)
-                .presentationBackground(.ultraThinMaterial)
-        }
         .sheet(isPresented: $isShowingLyricsFilePicker) {
             LyricsDocumentPicker(
                 onPick: { picked in
@@ -154,13 +132,6 @@ struct NowPlayingView: View {
 
             controlsSection
                 .padding(.top, 10)
-
-            if isShowingVocalReduction {
-                vocalReductionPanel
-                    .padding(.horizontal, 30)
-                    .padding(.top, 12)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
-            }
 
             utilityRow(track)
                 .padding(.horizontal, 30)
@@ -288,16 +259,6 @@ struct NowPlayingView: View {
             AirPlayButton()
                 .frame(width: 38, height: 38)
                 .background(Circle().fill(Color.white.opacity(player.isAirPlayActive ? 0.2 : 0.07)))
-            Button {
-                showEQ = true
-            } label: {
-                Image(systemName: "slider.vertical.3")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(player.eqEnabled ? Color.white : Color.white.opacity(0.45))
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(Color.white.opacity(0.07)))
-            }
-            .buttonStyle(.plain)
         }
     }
 
@@ -367,140 +328,7 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isShowingLyrics ? "Hide lyrics" : "Show lyrics")
-
-            Button {
-                toggleVocalReduction()
-            } label: {
-                Image(systemName: isVocalReductionActive ? "mic.fill" : "mic.slash.fill")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isFullKaraoke ? Color.accentColor : (isVocalReductionActive ? Color.white : Color.white.opacity(0.8)))
-                    .frame(width: 40, height: 40)
-                    .background(
-                        Capsule().fill(isVocalReductionActive ? Color.white.opacity(0.16) : Color.clear)
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(isVocalReductionActive ? Color.white.opacity(0.28) : Color.clear, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isVocalReductionActive ? "Turn off vocal reduction" : "Turn on vocal reduction")
-            .accessibilityValue("Vocal \(vocalPercent)%")
         }
-    }
-
-    // MARK: Vocal reduction
-
-    /// Off resets to 0.0 (normal stereo mix). On restores the last non-zero slider value.
-    private func toggleVocalReduction() {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-            if isShowingVocalReduction || isVocalReductionActive {
-                isShowingVocalReduction = false
-                player.setVocalReduction(0)
-            } else {
-                isShowingVocalReduction = true
-                let restore = lastVocalReduction > 0.02 ? lastVocalReduction : 0.5
-                player.setVocalReduction(restore)
-            }
-        }
-    }
-
-    private var vocalReductionPanel: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 11, weight: .bold))
-                    .foregroundStyle(isFullKaraoke ? Color.accentColor : Color.white.opacity(0.75))
-                    .fixedSize(horizontal: true, vertical: false)
-                Text("Vocal Reduction")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .tracking(0.5)
-                    .foregroundStyle(.white.opacity(0.55))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Spacer(minLength: 4)
-                Text("Vocal \(vocalPercent)%")
-                    .font(.system(size: 12, weight: .bold))
-                    .monospacedDigit()
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .contentTransition(.numericText())
-                    .animation(.easeOut(duration: 0.15), value: vocalPercent)
-                    .frame(width: 78, alignment: .trailing)
-                if isVocalReductionActive {
-                    Button {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                            player.setVocalReduction(0)
-                            isShowingVocalReduction = false
-                        }
-                    } label: {
-                        Text("Reset")
-                            .font(.system(size: 10, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.8))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Capsule().fill(Color.white.opacity(0.12)))
-                    }
-                    .buttonStyle(.plain)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .accessibilityLabel("Reset vocal reduction")
-                }
-            }
-            HStack(spacing: 6) {
-                Text("Instant")
-                    .font(.system(size: 9, weight: .bold))
-                    .tracking(0.4)
-                    .foregroundStyle(Color.white.opacity(0.7))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Capsule().fill(Color.white.opacity(0.14)))
-                if isFullKaraoke {
-                    Text("Karaoke")
-                        .font(.system(size: 9.5, weight: .bold))
-                        .tracking(0.5)
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.accentColor.opacity(0.45)))
-                }
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 10) {
-                Image(systemName: "mic.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.85))
-                Slider(value: vocalReductionBinding, in: 0...1)
-                    .tint(.white)
-                    .accessibilityLabel("Vocal Reduction")
-                    .accessibilityValue("Vocal \(vocalPercent)%")
-                Image(systemName: "mic.slash.fill")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.45))
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .fill(.ultraThinMaterial)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.28), Color.white.opacity(0.06)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            lineWidth: 1
-                        )
-                )
-        )
     }
 
     private func utilityRow(_ track: Track) -> some View {
@@ -644,127 +472,3 @@ private struct PlaybackProgressSection: View {
     }
 }
 
-// MARK: - Equalizer sheet
-
-struct EqualizerSheet: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.dismiss) private var dismiss
-    @State private var gains: [Double] = Array(repeating: 0, count: 10)
-
-    private let gainRange: ClosedRange<Double> = -12...12
-
-    var body: some View {
-        ZStack {
-            AppBackground()
-            VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Equalizer")
-                            .font(.system(size: 22, weight: .bold))
-                            .foregroundStyle(.white)
-                        Text("10-band native audio processing")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.white.opacity(0.5))
-                    }
-                    Spacer()
-                    Toggle("", isOn: Binding(
-                        get: { model.prefs.eqEnabled },
-                        set: { _ in model.toggleEqEnabled() }
-                    ))
-                    .labelsHidden()
-                    .tint(Color.accentColor)
-                    Button {
-                        dismiss()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white)
-                            .frame(width: 32, height: 32)
-                            .background(Circle().fill(Color.white.opacity(0.12)))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
-                        ForEach(eqPresets) { preset in
-                            Button {
-                                gains = preset.gains
-                                model.updateEqGains(preset.gains)
-                            } label: {
-                                Text(preset.name)
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundStyle(model.prefs.eqGains == preset.gains ? Color.black : Color.white.opacity(0.8))
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(
-                                        Capsule().fill(model.prefs.eqGains == preset.gains ? Color.white : Color.white.opacity(0.09))
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-                .scrollIndicators(.hidden)
-
-                HStack(spacing: 0) {
-                    ForEach(0..<10, id: \.self) { i in
-                        VStack(spacing: 6) {
-                            Text(String(format: "%+.0f", gains.indices.contains(i) ? gains[i] : 0))
-                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(.white.opacity(0.6))
-                            Slider(
-                                value: Binding(
-                                    get: { gains.indices.contains(i) ? gains[i] : 0 },
-                                    set: { newValue in
-                                        var updated = gains
-                                        while updated.count < 10 { updated.append(0) }
-                                        updated[i] = Preferences.clampEqGain(newValue)
-                                        gains = updated
-                                        model.updateEqGains(updated)
-                                    }
-                                ),
-                                in: gainRange,
-                                step: 0.5
-                            )
-                            .rotationEffect(.degrees(-90))
-                            .frame(width: 130, height: 26)
-                            .frame(width: 28, height: 132)
-                            .tint(Color.accentColor)
-                            .disabled(!model.prefs.eqEnabled)
-                            .opacity(model.prefs.eqEnabled ? 1 : 0.4)
-                            Text(eqBandLabels.indices.contains(i) ? eqBandLabels[i] : "")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(.white.opacity(0.55))
-                        }
-                        .frame(maxWidth: .infinity)
-                    }
-                }
-                .padding(.top, 4)
-                .padding(.horizontal, 4)
-
-                HStack(spacing: 10) {
-                    Button {
-                        gains = Array(repeating: 0, count: 10)
-                        model.updateEqGains(gains)
-                    } label: {
-                        SecondaryButtonLabel(title: "Reset", systemImage: "arrow.counterclockwise")
-                    }
-                    .buttonStyle(.plain)
-                    Spacer()
-                    Text("−12 dB  …  +12 dB")
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.4))
-                }
-
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 26)
-            .padding(.bottom, 16)
-        }
-        .onAppear {
-            gains = model.prefs.eqGains
-        }
-    }
-}

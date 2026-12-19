@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import Combine
 
-// MARK: - Centered wrapping layout for karaoke words
+// MARK: - Centered wrapping layout for word-by-word lyrics
 
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6

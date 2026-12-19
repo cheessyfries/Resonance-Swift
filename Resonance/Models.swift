@@ -165,8 +165,6 @@ struct AlbumGroup: Identifiable, Hashable {
 // MARK: - Preferences
 
 struct Preferences: Codable {
-    var eqEnabled: Bool = false
-    var eqGains: [Double] = Array(repeating: 0, count: 10)
     var shuffle: Bool = false
     var lastTrackId: String?
     var gaplessPlayback: Bool = true
@@ -178,15 +176,12 @@ struct Preferences: Codable {
     init() {}
 
     enum CodingKeys: String, CodingKey {
-        case eqEnabled, eqGains, shuffle, lastTrackId, gaplessPlayback
+        case shuffle, lastTrackId, gaplessPlayback
         case crossfadeSeconds, skipIntervalSeconds, lyricsOffsetMs, wordSyncEnabled
     }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        eqEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .eqEnabled)) ?? false
-        let rawGains = (try? c.decodeIfPresent([Double].self, forKey: .eqGains)) ?? []
-        eqGains = Preferences.normalizeEqGains(rawGains)
         shuffle = (try? c.decodeIfPresent(Bool.self, forKey: .shuffle)) ?? false
         lastTrackId = try? c.decodeIfPresent(String.self, forKey: .lastTrackId)
         gaplessPlayback = (try? c.decodeIfPresent(Bool.self, forKey: .gaplessPlayback)) ?? true
@@ -198,8 +193,6 @@ struct Preferences: Codable {
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(eqEnabled, forKey: .eqEnabled)
-        try c.encode(eqGains, forKey: .eqGains)
         try c.encode(shuffle, forKey: .shuffle)
         try c.encodeIfPresent(lastTrackId, forKey: .lastTrackId)
         try c.encode(gaplessPlayback, forKey: .gaplessPlayback)
@@ -208,42 +201,7 @@ struct Preferences: Codable {
         try c.encode(lyricsOffsetMs, forKey: .lyricsOffsetMs)
         try c.encode(wordSyncEnabled, forKey: .wordSyncEnabled)
     }
-
-    static func clampEqGain(_ value: Double) -> Double {
-        guard value.isFinite else { return 0 }
-        return max(-12, min(12, (value * 2).rounded() / 2))
-    }
-
-    static func normalizeEqGains(_ raw: [Double]) -> [Double] {
-        if raw.count == 10 { return raw.map { clampEqGain($0) } }
-        if raw.count == 5 {
-            let g = raw.map { clampEqGain($0) }
-            func mid(_ a: Double, _ b: Double) -> Double { ((a + b) / 2 * 2).rounded() / 2 }
-            return [g[0], g[0], mid(g[0], g[1]), g[1], mid(g[1], g[2]), g[2], mid(g[2], g[3]), g[3], mid(g[3], g[4]), g[4]]
-        }
-        return Array(repeating: 0, count: 10)
-    }
 }
-
-// MARK: - Equalizer
-
-let eqFrequencies: [Double] = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000]
-let eqBandLabels: [String] = ["32", "64", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]
-
-struct EqPreset: Identifiable, Hashable {
-    let id: String
-    let name: String
-    let gains: [Double]
-}
-
-let eqPresets: [EqPreset] = [
-    EqPreset(id: "flat", name: "Flat", gains: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]),
-    EqPreset(id: "bass", name: "Bass", gains: [6, 5, 4, 2, 0, 0, -1, -1, 0, 0]),
-    EqPreset(id: "vocal", name: "Vocal", gains: [-3, -2, -1, 0, 2, 4, 4, 3, 1, 0]),
-    EqPreset(id: "acoustic", name: "Acoustic", gains: [3, 2, 1, 1, 2, 1, 2, 3, 2, 1]),
-    EqPreset(id: "electronic", name: "Electronic", gains: [5, 4, 2, 0, -1, -1, 1, 2, 4, 4]),
-    EqPreset(id: "late-night", name: "Late Night", gains: [-4, -2, 0, 2, 3, 3, 2, 1, -2, -3])
-]
 
 // MARK: - Helpers
 

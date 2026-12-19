@@ -107,8 +107,8 @@ enum OnlineLyricsAPI {
         }
     }
 
-    static func isInstrumentalOrKaraokeTitle(_ title: String) -> Bool {
-        regexGroups(#"\b(?:instrumental|karaoke)\b"#, in: title, options: [.caseInsensitive]).first != nil
+    static func isInstrumentalTitle(_ title: String) -> Bool {
+        regexGroups(#"\binstrumental\b"#, in: title, options: [.caseInsensitive]).first != nil
     }
 
     /// Discovers true Explicit Apple Music track IDs from music.apple.com.
@@ -198,7 +198,7 @@ enum OnlineLyricsAPI {
 
         let filtered = combined.filter { item in
             guard let name = item.trackName, let artist = item.artistName, !name.isEmpty, !artist.isEmpty else { return false }
-            if !allowInstrumental && isInstrumentalOrKaraokeTitle(name) { return false }
+            if !allowInstrumental && isInstrumentalTitle(name) { return false }
             if LyricsText.scoreArtistMatch(artist, cleanArtist) < 80 { return false }
             if LyricsText.scoreTitleMatch(name, cleanTitle) < 80 { return false }
             return true

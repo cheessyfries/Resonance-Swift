@@ -7,8 +7,8 @@ import QuartzCore
 import Darwin
 
 /// AVAudioEngine playback engine with two AVAudioPlayerNode decks for gapless playback
-/// and crossfades. Audio flows through a real-time 3-band Mid/Side vocal remover and an
-/// optional 10-band AVAudioUnitEQ before the main mixer.
+/// and crossfades. Each player node connects directly to the main mixer with the source
+/// file format, with no effects in the audio path.
 final class PlayerEngine: NSObject, ObservableObject {
     @Published var currentTrackId: String?
     @Published var isPlaying = false
@@ -19,8 +19,6 @@ final class PlayerEngine: NSObject, ObservableObject {
     let timePublisher = PassthroughSubject<Double, Never>()
     @Published var duration: Double = 0
     @Published var shuffle = false
-    @Published var eqEnabled = false
-    @Published var eqGains: [Double] = Array(repeating: 0, count: 10)
     @Published var playbackError: String?
     @Published var isAirPlayActive = false
     private(set) var isSeeking = false
@@ -34,19 +32,11 @@ final class PlayerEngine: NSObject, ObservableObject {
     var gaplessPlayback = true
     var crossfadeSeconds: Double = 0
 
-    /// 0.0 = original stereo mix, 1.0 = full vocal removal.
-    /// Kept on the engine so the value persists across track changes during the session.
-    @Published private(set) var vocalReduction: Double = 0
-
     // MARK: AVAudioEngine graph
 
     private let engine = AVAudioEngine()
     private let playerNodes: [AVAudioPlayerNode] = [AVAudioPlayerNode(), AVAudioPlayerNode()]
-    private let preMixer = AVAudioMixerNode()
-    private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
-    private let vocalRemoverState: VocalRemoverState
-    private let vocalEffectNode: VocalRemoverEffectNode
-    private let engineFormat: AVAudioFormat
+    private var connectedFormats: [AVAudioFormat?] = [nil, nil]
 
     // MARK: Playback state
 
@@ -79,13 +69,6 @@ final class PlayerEngine: NSObject, ObservableObject {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .default, options: [])
         try? session.setActive(true)
-        let rate = session.sampleRate > 0 ? session.sampleRate : 44100
-        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)
-            ?? AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
-        let state = VocalRemoverState()
-        vocalRemoverState = state
-        engineFormat = format
-        vocalEffectNode = VocalRemoverEffectNode(state: state, format: format)
         super.init()
         configureEngine()
         configureRemoteCommands()
@@ -106,40 +89,21 @@ final class PlayerEngine: NSObject, ObservableObject {
     private func configureEngine() {
         engine.attach(playerNodes[0])
         engine.attach(playerNodes[1])
-        engine.attach(preMixer)
-        engine.attach(vocalEffectNode)
-        engine.attach(eqNode)
-
-        engine.connect(playerNodes[0], to: preMixer, format: engineFormat)
-        engine.connect(playerNodes[1], to: preMixer, format: engineFormat)
-        engine.connect(preMixer, to: vocalEffectNode, format: engineFormat)
-        engine.connect(vocalEffectNode, to: eqNode, format: engineFormat)
-        engine.connect(eqNode, to: engine.mainMixerNode, format: engineFormat)
-
-        configureEqualizer()
-        engine.prepare()
     }
 
-    private func configureEqualizer() {
-        let freqs = eqFrequencies
-        for (i, band) in eqNode.bands.enumerated() {
-            band.filterType = .parametric
-            band.frequency = Float(i < freqs.count ? freqs[i] : 1000)
-            band.bandwidth = 1.0
-            band.gain = 0
-            band.bypass = true
+    /// Routes a player node straight into the main mixer using the source file format.
+    private func connectPlayerNode(_ index: Int, format: AVAudioFormat) {
+        let node = playerNodes[index]
+        if let connected = connectedFormats[index],
+           connected.sampleRate == format.sampleRate,
+           connected.channelCount == format.channelCount,
+           connected.commonFormat == format.commonFormat,
+           connected.isInterleaved == format.isInterleaved {
+            return
         }
-        eqNode.globalGain = 0
-        applyEqualizer()
-    }
-
-    private func applyEqualizer() {
-        let gains = Preferences.normalizeEqGains(eqGains)
-        for (i, band) in eqNode.bands.enumerated() {
-            let gain = (eqEnabled && i < gains.count) ? Float(gains[i]) : 0
-            band.gain = gain
-            band.bypass = !eqEnabled || gain == 0
-        }
+        engine.disconnectNodeOutput(node)
+        engine.connect(node, to: engine.mainMixerNode, format: format)
+        connectedFormats[index] = format
     }
 
     private func ensureEngineRunning() {
@@ -401,7 +365,6 @@ final class PlayerEngine: NSObject, ObservableObject {
         guard loadedTrackId != nil else { return }
         let upper = duration > 0 ? duration : seconds
         let clamped = max(0, min(seconds, upper))
-        vocalRemoverState.requestFilterReset()
         setCurrentTime(clamped)
         updateNowPlayingProgress(clamped)
         let wasPlaying = isPlaying
@@ -487,21 +450,6 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
     }
 
-    func setEQ(enabled: Bool, gains: [Double]) {
-        eqEnabled = enabled
-        eqGains = Preferences.normalizeEqGains(gains.isEmpty ? eqGains : gains)
-        applyEqualizer()
-    }
-
-    /// Updates vocal reduction from 0.0 (original stereo) to 1.0 (full vocal removal).
-    func setVocalReduction(_ value: Double) {
-        let clamped = value.isFinite ? max(0, min(1, value)) : 0
-        if vocalReduction != clamped {
-            vocalReduction = clamped
-        }
-        vocalRemoverState.vocalReduction = clamped
-    }
-
     func removeTrackFromEngine(trackId: String) {
         baseQueue.removeAll { $0 == trackId }
         activeQueue.removeAll { $0 == trackId }
@@ -510,7 +458,6 @@ final class PlayerEngine: NSObject, ObservableObject {
             stopNode(activeDeck)
             activeNodeScheduled = false
             activeFile = nil
-            vocalRemoverState.requestFilterReset()
             loadedTrackId = nil
             currentTrackId = nil
             isPlaying = false
@@ -531,7 +478,6 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         activeNodeScheduled = false
         activeFile = nil
-        vocalRemoverState.requestFilterReset()
         loadedTrackId = nil
         currentTrackId = nil
         isPlaying = false
@@ -583,7 +529,6 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         cancelStandby()
         let deckIdx = activeDeck
-        vocalRemoverState.requestFilterReset()
         loadedTrackId = trackId
         currentTrackId = trackId
         setCurrentTime(0)
@@ -611,11 +556,11 @@ final class PlayerEngine: NSObject, ObservableObject {
         activeFileFrameCount = file.length
         activeStartFrame = 0
         activeStartTime = 0
-        vocalRemoverState.bypass = file.processingFormat.channelCount < 2
         if file.length > 0 {
             duration = Double(file.length) / sampleRate
         }
         stopNode(deckIdx)
+        connectPlayerNode(deckIdx, format: file.processingFormat)
         playerNodes[deckIdx].volume = 1
         scheduleFile(file, onNode: deckIdx, startingFrame: 0)
         activeNodeScheduled = true
@@ -792,6 +737,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             standbyTrackId = nextId
             standbyDeckIndex = standbyIdx
             stopNode(standbyIdx)
+            connectPlayerNode(standbyIdx, format: file.processingFormat)
             playerNodes[standbyIdx].volume = 1
             scheduleFile(file, onNode: standbyIdx, startingFrame: 0)
         } catch {
@@ -868,7 +814,6 @@ final class PlayerEngine: NSObject, ObservableObject {
             activeFileSampleRate = sr
             activeFileFrameCount = file.length
             duration = Double(file.length) / sr
-            vocalRemoverState.bypass = file.processingFormat.channelCount < 2
         } else {
             duration = track.duration > 0 ? track.duration : duration
         }
@@ -879,7 +824,6 @@ final class PlayerEngine: NSObject, ObservableObject {
         standbyTrackId = nil
         standbyLoading = false
         crossfadeStarted = false
-        vocalRemoverState.requestFilterReset()
         queueIndex = activeQueue.firstIndex(of: trackId) ?? queueIndex
         loadedTrackId = trackId
         currentTrackId = trackId

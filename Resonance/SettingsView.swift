@@ -2,7 +2,6 @@ import SwiftUI
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var player: PlayerEngine
     @State private var showClearConfirm = false
 
     private let crossfadeOptions: [(String, Double)] = [("Off", 0), ("3s", 3), ("6s", 6)]
@@ -54,7 +53,7 @@ struct SettingsView: View {
                 }
 
                 settingsCard(title: "Lyrics", icon: "text.quote") {
-                    toggleRow(title: "Word-by-Word Sync", subtitle: "Karaoke sweep for TTML lyrics", isOn: Binding(
+                    toggleRow(title: "Word-by-Word Sync", subtitle: "Word-by-word highlight for TTML lyrics", isOn: Binding(
                         get: { model.prefs.wordSyncEnabled },
                         set: { _ in model.toggleWordSync() }
                     ))
@@ -84,27 +83,6 @@ struct SettingsView: View {
                             }
                         }
                     }
-                }
-
-                settingsCard(title: "Equalizer", icon: "slider.vertical.3") {
-                    toggleRow(title: "Enable Equalizer", subtitle: "10-band native audio processing", isOn: Binding(
-                        get: { model.prefs.eqEnabled },
-                        set: { _ in model.toggleEqEnabled() }
-                    ))
-                    divider
-                    ScrollView(.horizontal) {
-                        HStack(spacing: 8) {
-                            ForEach(eqPresets) { preset in
-                                chip(title: preset.name, selected: model.prefs.eqGains == preset.gains) {
-                                    model.updateEqGains(preset.gains)
-                                }
-                            }
-                        }
-                    }
-                    .scrollIndicators(.hidden)
-                    Text("Fine-tune bands from the EQ button on the Now Playing screen.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.5))
                 }
 
                 settingsCard(title: "Library", icon: "internaldrive") {

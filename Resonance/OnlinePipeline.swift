@@ -101,7 +101,7 @@ extension OnlineLyricsAPI {
         let (paxCandidates, blCandidates, lrclibCandidates) = await (paxTask, blTask, lrclibTask)
 
         func passesStrictGate(_ m: OnlineCandidate) -> Bool {
-            if !allowInstrumental && isInstrumentalOrKaraokeTitle(m.title) { return false }
+            if !allowInstrumental && isInstrumentalTitle(m.title) { return false }
             if LyricsText.scoreTitleMatch(m.title, cleanTitle) < 80 { return false }
             let artistScore: Int
             if m.artists.isEmpty {
