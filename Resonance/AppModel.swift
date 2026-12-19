@@ -67,7 +67,7 @@ final class AppModel: ObservableObject {
         player.crossfadeSeconds = prefs.crossfadeSeconds
         player.shuffle = prefs.shuffle
         player.tracksProvider = { [weak self] in self?.tracks ?? [] }
-        player.audioURLProvider = { [weak self] track in self?.store.audioURL(for: track) ?? URL(fileURLWithPath: "") }
+        player.audioURLProvider = { [weak self] track in self?.store.audioURL(for: track) ?? track.resolvedAudioURL }
         player.artworkProvider = { [weak self] track in self?.store.artworkImage(named: track.artworkName) }
         player.onTrackPlayed = { [weak self] id in self?.handleTrackPlayed(id) }
         player.setEQ(enabled: prefs.eqEnabled, gains: prefs.eqGains)

@@ -543,7 +543,7 @@ struct NowPlayingView: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    stemManager.separateStems(for: track, audioURL: model.store.audioURL(for: track))
+                    stemManager.separateStems(for: track)
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "wand.and.stars")

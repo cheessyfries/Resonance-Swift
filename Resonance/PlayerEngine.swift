@@ -30,7 +30,7 @@ final class PlayerEngine: NSObject, ObservableObject {
     private(set) var isSeeking = false
 
     var tracksProvider: (() -> [Track]) = { [] }
-    var audioURLProvider: ((Track) -> URL) = { _ in URL(fileURLWithPath: "") }
+    var audioURLProvider: ((Track) -> URL) = { $0.resolvedAudioURL }
     var artworkProvider: ((Track) -> UIImage?) = { _ in nil }
     var onTrackPlayed: ((String) -> Void)?
 
@@ -629,7 +629,9 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         let url = audioURLProvider(track)
         guard FileManager.default.fileExists(atPath: url.path) else {
-            playbackError = "Audio file not found for \(track.title)."
+            let message = "Audio file is missing for \(track.title) at \(url.path). Re-import the track to restore it."
+            playbackError = message
+            NSLog("[Playback] %@", message)
             return
         }
         cancelStandby()
@@ -655,7 +657,8 @@ final class PlayerEngine: NSObject, ObservableObject {
             usingStems = false
             isUsingAIStems = false
             isPlaying = false
-            playbackError = "Could not open \(track.title): \(error.localizedDescription)"
+            playbackError = "Could not open \(track.title) at \(url.path): \(error.localizedDescription)"
+            NSLog("[Playback] %@", playbackError ?? "")
             updateNowPlaying()
             return
         }
@@ -789,8 +792,20 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     private func loadStemDeck(index: Int, trackId: String, startFrame: AVAudioFramePosition?, startTime: Double?) throws {
         let manager = StemSeparationManager.shared
-        let vocalFile = try AVAudioFile(forReading: manager.vocalsURL(for: trackId))
-        let instrumentalFile = try AVAudioFile(forReading: manager.instrumentsURL(for: trackId))
+        let vocalURL = manager.vocalsURL(for: trackId)
+        let instrumentalURL = manager.instrumentsURL(for: trackId)
+        guard FileManager.default.fileExists(atPath: vocalURL.path) else {
+            let message = "Cached vocal stem is missing at \(vocalURL.path) for track \(trackId). Separate stems again for this track."
+            NSLog("[Stems] %@", message)
+            throw StemSeparationError.separationFailed(message)
+        }
+        guard FileManager.default.fileExists(atPath: instrumentalURL.path) else {
+            let message = "Cached instrumental stem is missing at \(instrumentalURL.path) for track \(trackId). Separate stems again for this track."
+            NSLog("[Stems] %@", message)
+            throw StemSeparationError.separationFailed(message)
+        }
+        let vocalFile = try AVAudioFile(forReading: vocalURL)
+        let instrumentalFile = try AVAudioFile(forReading: instrumentalURL)
         let sr = vocalFile.processingFormat.sampleRate > 0 ? vocalFile.processingFormat.sampleRate : 44100
         let frames = min(vocalFile.length, instrumentalFile.length)
         guard frames > 0 else {
@@ -1029,7 +1044,10 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
 
         let url = audioURLProvider(track)
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            NSLog("[Playback] Standby audio file is missing for %@ at %@", track.title, url.path)
+            return
+        }
         let standbyIdx = 1 - activeDeck
         do {
             let file = try AVAudioFile(forReading: url)

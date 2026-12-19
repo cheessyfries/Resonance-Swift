@@ -193,9 +193,8 @@ final class LibraryStore {
     private init() {
         let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         baseDir = appSupport.appendingPathComponent("Resonance", isDirectory: true)
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        audioDir = docs.appendingPathComponent("Resonance/Audio", isDirectory: true)
-        artworkDir = docs.appendingPathComponent("Resonance/Artwork", isDirectory: true)
+        audioDir = resolveAudioURL(for: "Resonance/Audio")
+        artworkDir = resolveAudioURL(for: "Resonance/Artwork")
         for dir in [baseDir, audioDir, artworkDir] {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
@@ -205,14 +204,64 @@ final class LibraryStore {
     private var prefsURL: URL { baseDir.appendingPathComponent("preferences.json") }
 
     func audioURL(for track: Track) -> URL {
-        let ext = track.fileExtension
-        return ext.isEmpty ? audioDir.appendingPathComponent(track.id) : audioDir.appendingPathComponent("\(track.id).\(ext)")
+        track.resolvedAudioURL
+    }
+
+    private static func looksLikeStoredPath(_ value: String) -> Bool {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let lower = trimmed.lowercased()
+        return trimmed.contains("/") || lower.hasPrefix("file://") || trimmed.contains("\\") || lower.contains("%2f")
+    }
+
+    private static func lastPathComponent(ofStoredPath value: String) -> String {
+        let normalized = normalizeStoredRelativePath(value)
+        guard !normalized.isEmpty else { return "" }
+        return (normalized as NSString).lastPathComponent
+    }
+
+    /// Normalizes a track for storage: keeps only relative audio paths, fixes legacy
+    /// absolute container paths and cleans path-like legacy artwork names.
+    private static func normalizedTrack(_ track: Track) -> Track {
+        var result = track
+        let fileNameIsPath = looksLikeStoredPath(track.fileName)
+        if fileNameIsPath {
+            let currentPath = result.audioPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if currentPath.isEmpty {
+                let legacyPath = normalizeStoredRelativePath(track.fileName)
+                if !legacyPath.isEmpty { result.audioPath = legacyPath }
+            }
+            let cleanName = lastPathComponent(ofStoredPath: track.fileName)
+            if !cleanName.isEmpty { result.fileName = cleanName }
+        }
+        if let stored = result.audioPath?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
+            let normalized = normalizeStoredRelativePath(stored)
+            result.audioPath = normalized.isEmpty
+                ? Track.defaultAudioStoredPath(id: result.id, fileExtension: result.fileExtension)
+                : normalized
+        } else {
+            result.audioPath = Track.defaultAudioStoredPath(id: result.id, fileExtension: result.fileExtension)
+        }
+        if let art = result.artworkName, looksLikeStoredPath(art) {
+            let cleanArt = lastPathComponent(ofStoredPath: art)
+            if !cleanArt.isEmpty { result.artworkName = cleanArt }
+        }
+        return result
+    }
+
+    private func artworkURL(named name: String) -> URL {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.looksLikeStoredPath(trimmed) {
+            let relative = normalizeStoredRelativePath(trimmed)
+            if !relative.isEmpty { return resolveAudioURL(for: relative) }
+        }
+        return artworkDir.appendingPathComponent(trimmed)
     }
 
     func artworkImage(named name: String?) -> UIImage? {
         guard let name, !name.isEmpty else { return nil }
         if let cached = imageCache.object(forKey: name as NSString) { return cached }
-        let url = artworkDir.appendingPathComponent(name)
+        let url = artworkURL(named: name)
         guard let image = UIImage(contentsOfFile: url.path) else { return nil }
         imageCache.setObject(image, forKey: name as NSString)
         return image
@@ -225,7 +274,7 @@ final class LibraryStore {
         let pixelSize = max(32, maxPixelSize.rounded())
         let key = "\(name)@\(Int(pixelSize))" as NSString
         if let cached = thumbnailCache.object(forKey: key) { return cached }
-        let url = artworkDir.appendingPathComponent(name)
+        let url = artworkURL(named: name)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -241,11 +290,25 @@ final class LibraryStore {
 
     func loadTracks() -> [Track] {
         guard let data = try? Data(contentsOf: libraryURL) else { return [] }
-        return (try? JSONDecoder().decode([Track].self, from: data)) ?? []
+        guard let decoded = try? JSONDecoder().decode([Track].self, from: data) else { return [] }
+        let normalized = decoded.map { Self.normalizedTrack($0) }
+        var migratedCount = 0
+        for (old, new) in zip(decoded, normalized) where old != new {
+            migratedCount += 1
+            if old.audioPath != new.audioPath || old.fileName != new.fileName {
+                NSLog("[LibraryStore] Migrated track path for %@ -> %@", old.id, new.audioPath ?? "nil")
+            }
+        }
+        if migratedCount > 0 {
+            NSLog("[LibraryStore] Normalized %d track path(s) on load", migratedCount)
+            saveTracks(normalized)
+        }
+        return normalized
     }
 
     func saveTracks(_ tracks: [Track]) {
-        guard let data = try? JSONEncoder().encode(tracks) else { return }
+        let normalized = tracks.map { Self.normalizedTrack($0) }
+        guard let data = try? JSONEncoder().encode(normalized) else { return }
         try? data.write(to: libraryURL, options: .atomic)
     }
 
@@ -310,8 +373,10 @@ final class LibraryStore {
         let ext = url.pathExtension.lowercased()
         guard Self.supportedExtensions.contains(ext) else { return nil }
         let id = UUID().uuidString
-        let dest = audioDir.appendingPathComponent("\(id).\(ext)")
+        let relativePath = Track.defaultAudioStoredPath(id: id, fileExtension: ext)
+        let dest = resolveAudioURL(for: relativePath)
         do {
+            try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
             if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
             try fm.copyItem(at: url, to: dest)
         } catch {
@@ -400,7 +465,8 @@ final class LibraryStore {
             isFavorite: false,
             addedAt: Date().timeIntervalSince1970 * 1000 + Double(newlyAddedOffset()),
             lastPlayedAt: nil,
-            playCount: 0
+            playCount: 0,
+            audioPath: relativePath
         )
     }
 
@@ -409,7 +475,7 @@ final class LibraryStore {
     func deleteFiles(for track: Track) {
         try? fm.removeItem(at: audioURL(for: track))
         if let name = track.artworkName {
-            try? fm.removeItem(at: artworkDir.appendingPathComponent(name))
+            try? fm.removeItem(at: artworkURL(named: name))
             imageCache.removeObject(forKey: name as NSString)
             thumbnailCache.removeAllObjects()
         }

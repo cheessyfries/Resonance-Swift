@@ -1,5 +1,68 @@
 import Foundation
 
+// MARK: - Document path resolution
+
+/// Returns a path relative to the app's Documents directory.
+/// Strips a stale container prefix up to and including the first `/Documents/`,
+/// handles `file://` URLs, URL-encoded paths and leading slashes.
+func normalizeStoredRelativePath(_ rawPath: String) -> String {
+    var path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !path.isEmpty else { return "" }
+
+    if path.lowercased().hasPrefix("file://") {
+        if let url = URL(string: path), url.isFileURL {
+            path = url.path
+        } else {
+            let stripped = String(path.dropFirst("file://".count))
+            path = stripped.removingPercentEncoding ?? stripped
+        }
+    } else if let decoded = path.removingPercentEncoding {
+        path = decoded
+    }
+
+    path = path.replacingOccurrences(of: "\\", with: "/")
+
+    let isCanonicalRelative = path.hasPrefix("Resonance/") || path.hasPrefix("resonance/")
+    if !isCanonicalRelative {
+        if let range = path.range(of: "/Documents/", options: [.caseInsensitive]) {
+            // Use the first container marker only, so later folders named "Documents" stay intact.
+            path = String(path[range.upperBound...])
+        } else if path.lowercased().hasPrefix("documents/") {
+            path = String(path.dropFirst("Documents/".count))
+        } else if path.hasPrefix("/") {
+            path = String(path.drop(while: { $0 == "/" }))
+        }
+    }
+
+    let components = path.split(separator: "/")
+        .map(String.init)
+        .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+    return components.joined(separator: "/")
+}
+
+/// Resolves a stored audio path against the current app container.
+/// Always returns a URL inside the current Documents directory.
+func resolveAudioURL(for storedPath: String) -> URL {
+    let relative = normalizeStoredRelativePath(storedPath)
+    let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    guard !relative.isEmpty else { return docs }
+    return relative.split(separator: "/").reduce(docs) { partial, component in
+        partial.appendingPathComponent(String(component))
+    }
+}
+
+/// Converts a file URL inside Documents into a relative path for storage.
+func storedRelativePath(for url: URL) -> String {
+    let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].standardizedFileURL.path
+    let full = url.standardizedFileURL.path
+    if full == docs { return "" }
+    let prefix = docs.hasSuffix("/") ? docs : docs + "/"
+    if full.hasPrefix(prefix) {
+        return String(full.dropFirst(prefix.count))
+    }
+    return normalizeStoredRelativePath(full)
+}
+
 // MARK: - Lyrics models
 
 struct LyricWord: Hashable {
@@ -56,6 +119,28 @@ struct Track: Codable, Identifiable, Hashable {
     var addedAt: Double
     var lastPlayedAt: Double?
     var playCount: Int
+    /// Relative audio path under Documents, e.g. `Resonance/Audio/<id>.m4a`.
+    /// Optional so existing library files without this key still decode.
+    var audioPath: String? = nil
+
+    static func defaultAudioStoredPath(id: String, fileExtension: String) -> String {
+        let ext = fileExtension.lowercased()
+        return ext.isEmpty ? "Resonance/Audio/\(id)" : "Resonance/Audio/\(id).\(ext)"
+    }
+
+    /// Relative path used for storage. Old absolute container paths are normalized on read.
+    var canonicalAudioStoredPath: String {
+        if let stored = audioPath?.trimmingCharacters(in: .whitespacesAndNewlines), !stored.isEmpty {
+            let normalized = normalizeStoredRelativePath(stored)
+            if !normalized.isEmpty { return normalized }
+        }
+        return Track.defaultAudioStoredPath(id: id, fileExtension: fileExtension)
+    }
+
+    /// Always resolves against the current container's Documents directory.
+    var resolvedAudioURL: URL {
+        resolveAudioURL(for: canonicalAudioStoredPath)
+    }
 
     var fileExtension: String {
         let ext = (fileName as NSString).pathExtension.lowercased()

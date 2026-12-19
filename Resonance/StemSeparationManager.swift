@@ -216,7 +216,13 @@ final class StemSeparationManager: NSObject, ObservableObject {
     }
 
     func stemsDirectory(for trackId: String) -> URL {
-        separatedStemsDirectory.appendingPathComponent(trackId, isDirectory: true)
+        // Cache key is the stable imported track ID only (never a container path or UUID path prefix).
+        let trimmed = trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safe = trimmed
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+        let key = safe.isEmpty ? "unknown-track" : safe
+        return separatedStemsDirectory.appendingPathComponent(key, isDirectory: true)
     }
 
     func vocalsURL(for trackId: String) -> URL {
@@ -685,11 +691,23 @@ final class StemSeparationManager: NSObject, ObservableObject {
 
     // MARK: Separation
 
-    func separateStems(for track: Track, audioURL: URL) {
+    func separateStems(for track: Track) {
         if hasStems(for: track.id) {
             onMain {
                 self.readyTracks.insert(track.id)
                 self.stemsReadyPublisher.send(track.id)
+            }
+            return
+        }
+        let storedPath = track.canonicalAudioStoredPath
+        let resolvedAudioURL = resolveAudioURL(for: storedPath)
+        guard fm.fileExists(atPath: resolvedAudioURL.path) else {
+            let message = "AI stem separation failed: audio file is missing at \(resolvedAudioURL.path) (stored path: \(storedPath)). Re-import the track to restore it."
+            StemErrorReporter.log(message)
+            onMain {
+                self.separatingTracks.remove(track.id)
+                self.separationProgress[track.id] = nil
+                self.separationErrors[track.id] = message
             }
             return
         }
@@ -704,7 +722,12 @@ final class StemSeparationManager: NSObject, ObservableObject {
             guard let self else { return }
             do {
                 let modelURL = try await self.ensureModelDownloaded()
-                try await self.runSeparation(trackId: trackId, audioURL: audioURL, modelURL: modelURL)
+                try await self.runSeparation(
+                    trackId: trackId,
+                    sourceURL: resolvedAudioURL,
+                    storedPath: storedPath,
+                    modelURL: modelURL
+                )
                 await MainActor.run {
                     self.separatingTracks.remove(trackId)
                     self.separationTasks[trackId] = nil
@@ -732,8 +755,13 @@ final class StemSeparationManager: NSObject, ObservableObject {
         separationTasks[trackId] = task
     }
 
-    private func runSeparation(trackId: String, audioURL: URL, modelURL: URL) async throws {
-        StemErrorReporter.log("Separation started: track=\(trackId), source=\(audioURL.lastPathComponent), model=\(modelURL.path)")
+    private func runSeparation(trackId: String, sourceURL: URL, storedPath: String, modelURL: URL) async throws {
+        StemErrorReporter.log("Separation started: track=\(trackId), source=\(sourceURL.path), stored=\(storedPath), model=\(modelURL.path)")
+        guard fm.fileExists(atPath: sourceURL.path) else {
+            let message = "Source audio file is missing at \(sourceURL.path) (stored path: \(storedPath)). Re-import the track to restore it."
+            StemErrorReporter.log(message)
+            throw StemSeparationError.conversionFailed(message)
+        }
         let staging = fm.temporaryDirectory.appendingPathComponent("stems-\(trackId)-\(UUID().uuidString)", isDirectory: true)
         do {
             try fm.createDirectory(at: staging, withIntermediateDirectories: true)
@@ -752,7 +780,7 @@ final class StemSeparationManager: NSObject, ObservableObject {
         }
 
         let inputWAV = staging.appendingPathComponent("input-44k.wav")
-        try await convertToModelInput(source: audioURL, destination: inputWAV) { [weak self] fraction in
+        try await convertToModelInput(source: sourceURL, destination: inputWAV) { [weak self] fraction in
             self?.onMain {
                 self?.separationProgress[trackId] = 0.05 * max(0, min(1, fraction))
             }
@@ -870,7 +898,9 @@ final class StemSeparationManager: NSObject, ObservableObject {
     private func convertToModelInput(source: URL, destination: URL, progress: @escaping (Double) -> Void) async throws {
         var isDirectory: ObjCBool = false
         guard fm.fileExists(atPath: source.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
-            let message = "Audio source file was not found at \(source.path)."
+            let message = isDirectory.boolValue
+                ? "Source audio path is a folder, not a file: \(source.path)."
+                : "Source audio file is missing at \(source.path)."
             StemErrorReporter.log(message)
             throw StemSeparationError.conversionFailed(message)
         }
