@@ -1,0 +1,40 @@
+name: Sync remove-stems files
+on:
+  push:
+    paths:
+      - .github/workflows/sync-stemremove.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Download and verify
+        run: |
+          set -euo pipefail
+          PAGE="$(curl -fsSL 'https://tmpfiles.org/wuAJBrYdKqmz/resonance-stemremove.tgz')"
+          URL="$(printf '%s' "$PAGE" | grep -oE 'https://tmpfiles.org/dl/[A-Za-z0-9./_-]+' | head -n 1)"
+          test -n "$URL"
+          curl -fsSL -o /tmp/resonance-stemremove.tgz "$URL"
+          echo "dbdc0939abe2a90a804b3cc2197a523588d5538b1de331ae75269371c0783cc8  /tmp/resonance-stemremove.tgz" | sha256sum -c -
+          tar xzf /tmp/resonance-stemremove.tgz -C .
+          for f in project.yml Resonance/VocalRemoverEngine.swift Resonance/PlayerEngine.swift Resonance/NowPlayingView.swift Resonance/SettingsView.swift Resonance/AppModel.swift; do sha256sum "$f"; done
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f Resonance/StemSeparationManager.swift Resonance/StemModelDocumentPicker.swift .github/workflows/sync-stemremove.yml
+          git add project.yml Resonance/VocalRemoverEngine.swift Resonance/PlayerEngine.swift Resonance/NowPlayingView.swift Resonance/SettingsView.swift Resonance/AppModel.swift
+          git commit -m "Remove AI stem separation and add 3-band realtime vocal remover"
+          git push origin HEAD:main
+      - name: Start build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main
