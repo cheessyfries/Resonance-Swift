@@ -48,9 +48,20 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var lastNowPlayingUpdate = 0.0
     private var wasPlayingBeforeInterruption = false
     private let eqState = EqualizerState()
+    private let vocalRemoverState = VocalRemoverState()
+    private var tapContexts: [AudioTapContext] = []
+    /// 0.0 = normal stereo mix, 1.0 = maximum center-vocal cancellation.
+    /// Kept on the engine so the value persists across track changes during the session.
+    @Published private(set) var vocalReduction: Double = 0
 
     override init() {
         super.init()
+        tapContexts = decks.map { _ in
+            AudioTapContext(
+                equalizer: eqState,
+                vocal: VocalRemoverProcessor(state: vocalRemoverState)
+            )
+        }
         configureAudioSession()
         for deck in decks {
             deck.automaticallyWaitsToMinimizeStalling = false
@@ -275,6 +286,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         if duration > 0 && currentTime >= duration - 0.08 {
             decks[activeDeck].seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
+            vocalRemoverState.requestFilterReset()
             setCurrentTime(0)
         }
         try? AVAudioSession.sharedInstance().setActive(true)
@@ -298,6 +310,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         guard loadedTrackId != nil else { return }
         let upper = duration > 0 ? duration : seconds
         let clamped = max(0, min(seconds, upper))
+        vocalRemoverState.requestFilterReset()
         setCurrentTime(clamped)
         let time = CMTime(seconds: clamped, preferredTimescale: 600)
         decks[activeDeck].seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
@@ -375,6 +388,16 @@ final class PlayerEngine: NSObject, ObservableObject {
         eqState.update(enabled: enabled, gains: eqGains)
     }
 
+    /// Updates vocal reduction from 0.0 (full stereo mix) to 1.0 (maximum center-vocal removal).
+    /// The change is applied on the next audio buffer without stopping playback.
+    func setVocalReduction(_ value: Double) {
+        let clamped = value.isFinite ? max(0, min(1, value)) : 0
+        if vocalReduction != clamped {
+            vocalReduction = clamped
+        }
+        vocalRemoverState.vocalReduction = clamped
+    }
+
     func removeTrackFromEngine(trackId: String) {
         baseQueue.removeAll { $0 == trackId }
         activeQueue.removeAll { $0 == trackId }
@@ -383,6 +406,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             loadGeneration += 1
             decks[activeDeck].pause()
             decks[activeDeck].replaceCurrentItem(with: nil)
+            vocalRemoverState.requestFilterReset()
             clearEndObservers(forDeck: activeDeck)
             loadedTrackId = nil
             currentTrackId = nil
@@ -406,6 +430,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             deck.volume = 1
             clearEndObservers(forDeck: i)
         }
+        vocalRemoverState.requestFilterReset()
         loadedTrackId = nil
         currentTrackId = nil
         isPlaying = false
@@ -457,11 +482,12 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
     }
 
-    private func makeItem(for track: Track) async -> AVPlayerItem {
+    private func makeItem(for track: Track, deck index: Int) async -> AVPlayerItem {
         let url = audioURLProvider(track)
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
-        if let mix = await EqualizerTap.makeAudioMix(for: asset, state: eqState) {
+        if tapContexts.indices.contains(index),
+           let mix = await VocalRemoverTap.makeAudioMix(for: asset, context: tapContexts[index]) {
             item.audioMix = mix
         }
         return item
@@ -482,6 +508,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         let deckIdx = activeDeck
         let player = decks[deckIdx]
         standbyTrackId = nil
+        vocalRemoverState.requestFilterReset()
         loadedTrackId = trackId
         currentTrackId = trackId
         setCurrentTime(0)
@@ -492,7 +519,7 @@ final class PlayerEngine: NSObject, ObservableObject {
 
         Task { [weak self] in
             guard let self else { return }
-            let item = await self.makeItem(for: track)
+            let item = await self.makeItem(for: track, deck: deckIdx)
             await MainActor.run {
                 guard gen == self.loadGeneration else { return }
                 self.clearEndObservers(forDeck: deckIdx)
@@ -590,7 +617,7 @@ final class PlayerEngine: NSObject, ObservableObject {
 
         Task { [weak self] in
             guard let self else { return }
-            let item = await self.makeItem(for: track)
+            let item = await self.makeItem(for: track, deck: deckIdx)
             await MainActor.run {
                 self.standbyLoading = false
                 guard gen == self.loadGeneration else { return }
@@ -663,6 +690,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         standbyTrackId = nil
         standbyLoading = false
         crossfadeStarted = false
+        vocalRemoverState.requestFilterReset()
         queueIndex = activeQueue.firstIndex(of: trackId) ?? queueIndex
         loadedTrackId = trackId
         currentTrackId = trackId

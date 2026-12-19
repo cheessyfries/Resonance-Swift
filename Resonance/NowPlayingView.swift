@@ -9,8 +9,22 @@ struct NowPlayingView: View {
     @State private var isShowingLyrics = false
     @State private var isShowingLyricsFilePicker = false
     @State private var lyricsImportError: String?
+    @State private var isShowingVocalReduction = false
+    @State private var lastVocalReduction: Double = 0.5
 
     private var track: Track? { model.currentTrack }
+    private var isVocalReductionActive: Bool { player.vocalReduction > 0.001 }
+    private var isFullKaraoke: Bool { player.vocalReduction >= 0.999 }
+    private var vocalPercent: Int { Int(((1.0 - player.vocalReduction) * 100.0).rounded()) }
+    private var vocalReductionBinding: Binding<Double> {
+        Binding(
+            get: { player.vocalReduction },
+            set: { newValue in
+                if newValue > 0.02 { lastVocalReduction = newValue }
+                player.setVocalReduction(newValue)
+            }
+        )
+    }
 
     var body: some View {
         ZStack {
@@ -140,6 +154,13 @@ struct NowPlayingView: View {
 
             controlsSection
                 .padding(.top, 10)
+
+            if isShowingVocalReduction {
+                vocalReductionPanel
+                    .padding(.horizontal, 30)
+                    .padding(.top, 12)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
+            }
 
             utilityRow(track)
                 .padding(.horizontal, 30)
@@ -281,7 +302,7 @@ struct NowPlayingView: View {
     }
 
     private var controlsSection: some View {
-        HStack(spacing: 20) {
+        HStack(spacing: 14) {
             Button {
                 model.toggleShuffle()
             } label: {
@@ -346,7 +367,116 @@ struct NowPlayingView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(isShowingLyrics ? "Hide lyrics" : "Show lyrics")
+
+            Button {
+                toggleVocalReduction()
+            } label: {
+                Image(systemName: isVocalReductionActive ? "mic.fill" : "mic.slash.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(isFullKaraoke ? Color.accentColor : (isVocalReductionActive ? Color.white : Color.white.opacity(0.8)))
+                    .frame(width: 40, height: 40)
+                    .background(
+                        Capsule().fill(isVocalReductionActive ? Color.white.opacity(0.16) : Color.clear)
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(isVocalReductionActive ? Color.white.opacity(0.28) : Color.clear, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isVocalReductionActive ? "Turn off vocal reduction" : "Turn on vocal reduction")
+            .accessibilityValue("Vocal \(vocalPercent)%")
         }
+    }
+
+    // MARK: Vocal reduction
+
+    /// Off resets to 0.0 (normal stereo mix). On restores the last non-zero slider value.
+    private func toggleVocalReduction() {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+            if isShowingVocalReduction || isVocalReductionActive {
+                isShowingVocalReduction = false
+                player.setVocalReduction(0)
+            } else {
+                isShowingVocalReduction = true
+                let restore = lastVocalReduction > 0.02 ? lastVocalReduction : 0.5
+                player.setVocalReduction(restore)
+            }
+        }
+    }
+
+    private var vocalReductionPanel: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(isFullKaraoke ? Color.accentColor : Color.white.opacity(0.75))
+                Text("Vocal Reduction")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(0.5)
+                    .foregroundStyle(.white.opacity(0.55))
+                Spacer(minLength: 4)
+                if isFullKaraoke {
+                    Text("Karaoke")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .tracking(0.5)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.45)))
+                }
+                Text("Vocal \(vocalPercent)%")
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.white)
+                    .contentTransition(.numericText())
+                    .animation(.easeOut(duration: 0.15), value: vocalPercent)
+                if isVocalReductionActive {
+                    Button {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                            player.setVocalReduction(0)
+                            isShowingVocalReduction = false
+                        }
+                    } label: {
+                        Text("Reset")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Capsule().fill(Color.white.opacity(0.12)))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Reset vocal reduction")
+                }
+            }
+            HStack(spacing: 10) {
+                Image(systemName: "mic.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.85))
+                Slider(value: vocalReductionBinding, in: 0...1)
+                    .tint(.white)
+                    .accessibilityLabel("Vocal Reduction")
+                    .accessibilityValue("Vocal \(vocalPercent)%")
+                Image(systemName: "mic.slash.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.45))
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.28), Color.white.opacity(0.06)],
+                                startPoint: .topLeading,
+                                endPoint: .bottomTrailing
+                            ),
+                            lineWidth: 1
+                        )
+                )
+        )
     }
 
     private func utilityRow(_ track: Track) -> some View {
