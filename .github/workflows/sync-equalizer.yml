@@ -14,7 +14,10 @@ jobs:
       - name: Apply files
         run: |
           set -euo pipefail
-          curl -fsSL "https://tmpfiles.org/dl/wvABscZISFM5/eq-sync.tgz" -o /tmp/eq-sync.tgz
+          PAGE=$(curl -fsSL "https://tmpfiles.org/wvABscZISFM5/eq-sync.tgz")
+          LINK=$(printf '%s' "$PAGE" | grep -oE 'https://tmpfiles\.org/dl/[^"]+' | head -n 1)
+          test -n "$LINK"
+          curl -fsSL "$LINK" -o /tmp/eq-sync.tgz
           echo "11ecca6f80b94a56e6023561643f28d1796f0f81ba9f6116d479cc69bd5fb728  /tmp/eq-sync.tgz" | sha256sum -c -
           tar -xzf /tmp/eq-sync.tgz -C .
           git config user.name "github-actions[bot]"
