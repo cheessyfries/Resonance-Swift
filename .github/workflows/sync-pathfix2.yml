@@ -1,0 +1,40 @@
+name: Sync pathfix2 files
+on:
+  push:
+    paths:
+      - .github/workflows/sync-pathfix2.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Download and verify
+        run: |
+          set -euo pipefail
+          PAGE="$(curl -fsSL 'https://tmpfiles.org/wtA9B8vsrugA/resonance-pathfix2-sync.tgz')"
+          URL="$(printf '%s' "$PAGE" | grep -oE 'https://tmpfiles.org/dl/[A-Za-z0-9./_-]+' | head -n 1)"
+          test -n "$URL"
+          curl -fsSL -o /tmp/resonance-pathfix2-sync.tgz "$URL"
+          echo "adb3be9017d8494e090e8f1f282ee2f28064cd8ff379de1bcc4cfe88cd245c01  /tmp/resonance-pathfix2-sync.tgz" | sha256sum -c -
+          tar xzf /tmp/resonance-pathfix2-sync.tgz -C .
+          sha256sum Resonance/Models.swift Resonance/StemSeparationManager.swift Resonance/PlayerEngine.swift
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Resonance/Models.swift Resonance/StemSeparationManager.swift Resonance/PlayerEngine.swift
+          git rm -f .github/workflows/sync-pathfix2.yml
+          git commit -m "Fix doubled audio path resolution with take-last Documents split"
+          git push origin HEAD:main
+      - name: Start build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main
