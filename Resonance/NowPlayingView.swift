@@ -5,6 +5,7 @@ import AVKit
 struct NowPlayingView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
+    @ObservedObject private var stemManager = StemSeparationManager.shared
     @State private var showEQ = false
     @State private var isShowingLyrics = false
     @State private var isShowingLyricsFilePicker = false
@@ -156,7 +157,7 @@ struct NowPlayingView: View {
                 .padding(.top, 10)
 
             if isShowingVocalReduction {
-                vocalReductionPanel
+                vocalReductionPanel(track)
                     .padding(.horizontal, 30)
                     .padding(.top, 12)
                     .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top)))
@@ -404,7 +405,7 @@ struct NowPlayingView: View {
         }
     }
 
-    private var vocalReductionPanel: some View {
+    private func vocalReductionPanel(_ track: Track) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Image(systemName: "mic.fill")
@@ -414,6 +415,13 @@ struct NowPlayingView: View {
                     .font(.system(size: 10.5, weight: .bold))
                     .tracking(0.5)
                     .foregroundStyle(.white.opacity(0.55))
+                Text(player.isUsingAIStems ? "AI Stems" : "Instant")
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.4)
+                    .foregroundStyle(player.isUsingAIStems ? Color.green : Color.white.opacity(0.7))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill((player.isUsingAIStems ? Color.green : Color.white).opacity(0.14)))
                 Spacer(minLength: 4)
                 if isFullKaraoke {
                     Text("Karaoke")
@@ -459,6 +467,7 @@ struct NowPlayingView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(.white.opacity(0.45))
             }
+            stemControls(for: track)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -477,6 +486,76 @@ struct NowPlayingView: View {
                         )
                 )
         )
+    }
+
+    @ViewBuilder
+    private func stemControls(for track: Track) -> some View {
+        let hasStems = stemManager.hasStems(for: track.id)
+        let isSeparating = stemManager.separatingTracks.contains(track.id)
+        let progress = stemManager.separationProgress[track.id] ?? 0
+        let error = stemManager.separationErrors[track.id]
+        if hasStems {
+            HStack(spacing: 6) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.green)
+                Text(player.isUsingAIStems ? "AI stems active" : "AI stems ready")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 2)
+        } else if isSeparating {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(stemStatusText)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.white.opacity(0.8))
+                    Spacer(minLength: 0)
+                    Text("\(Int((max(0, min(1, progress)) * 100).rounded()))%")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                }
+                ProgressView(value: max(0, min(1, progress)))
+                    .tint(Color.accentColor)
+            }
+            .padding(.top, 2)
+        } else {
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    stemManager.separateStems(for: track, audioURL: model.store.audioURL(for: track))
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wand.and.stars")
+                            .font(.system(size: 11, weight: .bold))
+                        Text("Separate Stems (AI)")
+                            .font(.system(size: 12, weight: .bold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.35))
+                    )
+                }
+                .buttonStyle(.plain)
+                if let error {
+                    Text(error)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(Color.red.opacity(0.9))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private var stemStatusText: String {
+        if case .downloading(_) = stemManager.modelStatus {
+            return "Downloading AI model…"
+        }
+        return "Separating stems…"
     }
 
     private func utilityRow(_ track: Track) -> some View {
