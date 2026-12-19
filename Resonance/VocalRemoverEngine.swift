@@ -1,13 +1,13 @@
 import Foundation
 import AVFoundation
 import AudioToolbox
-import MediaToolbox
 
-/// Thread-safe vocal reduction control shared by all audio taps. Owned by PlayerEngine.
-/// `vocalReduction` is 0.0 for the normal stereo mix and 1.0 for full center-vocal cancellation.
+/// Thread-safe vocal reduction control shared with the real-time render block.
+/// `vocalReduction` is 0.0 for the original stereo mix and 1.0 for full mid cancellation.
 final class VocalRemoverState {
     private let lock = NSLock()
     private var reductionValue: Double = 0
+    private var bypassValue: Bool = false
     private var resetGeneration: UInt64 = 0
 
     var vocalReduction: Double {
@@ -24,44 +24,43 @@ final class VocalRemoverState {
         }
     }
 
-    /// Bumps a generation token so every active tap clears its filter state on the next buffer.
+    /// True for mono or non-stereo files so the processor leaves them untouched.
+    var bypass: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return bypassValue
+        }
+        set {
+            lock.lock()
+            bypassValue = newValue
+            lock.unlock()
+        }
+    }
+
+    /// Bumps a generation token so the render block clears its filter state on the next buffer.
     func requestFilterReset() {
         lock.lock()
         resetGeneration &+= 1
         lock.unlock()
     }
 
-    func snapshot() -> (reduction: Double, generation: UInt64) {
+    func snapshot() -> (reduction: Double, generation: UInt64, bypass: Bool) {
         lock.lock()
         defer { lock.unlock() }
-        return (reductionValue, resetGeneration)
+        return (reductionValue, resetGeneration, bypassValue)
     }
 }
 
 /// Normalized biquad coefficients from the RBJ audio EQ cookbook.
-private struct VocalBiquad {
+private struct BiquadCoefficients {
     var b0: Double = 1
     var b1: Double = 0
     var b2: Double = 0
     var a1: Double = 0
     var a2: Double = 0
 
-    static func highPass(cutoff: Double, sampleRate: Double, q: Double = 0.7071067811865476) -> VocalBiquad {
-        let fs = max(1, sampleRate)
-        let fc = max(10, min(cutoff, fs * 0.45))
-        let w0 = 2.0 * Double.pi * fc / fs
-        let cw = cos(w0)
-        let alpha = sin(w0) / (2.0 * q)
-        let a0 = 1.0 + alpha
-        let b0 = (1.0 + cw) / 2.0
-        let b1 = -(1.0 + cw)
-        let b2 = (1.0 + cw) / 2.0
-        let a1 = -2.0 * cw
-        let a2 = 1.0 - alpha
-        return VocalBiquad(b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0)
-    }
-
-    static func lowPass(cutoff: Double, sampleRate: Double, q: Double = 0.7071067811865476) -> VocalBiquad {
+    static func lowPass(cutoff: Double, sampleRate: Double, q: Double = 0.7071067811865476) -> BiquadCoefficients {
         let fs = max(1, sampleRate)
         let fc = max(10, min(cutoff, fs * 0.45))
         let w0 = 2.0 * Double.pi * fc / fs
@@ -73,75 +72,30 @@ private struct VocalBiquad {
         let b2 = (1.0 - cw) / 2.0
         let a1 = -2.0 * cw
         let a2 = 1.0 - alpha
-        return VocalBiquad(b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0)
+        return BiquadCoefficients(b0: b0 / a0, b1: b1 / a0, b2: b2 / a0, a1: a1 / a0, a2: a2 / a0)
     }
 }
 
-/// Smooth 220 Hz to 6,500 Hz band filter with independent state for the left and right channels.
-/// Low frequencies below the high-pass cutoff and highs above the low-pass cutoff pass untouched.
-private struct VocalBandFilter {
-    private(set) var highPass = VocalBiquad()
-    private(set) var lowPass = VocalBiquad()
-    // Direct form II transposed state for each channel and each filter stage.
-    private var hpL1: Double = 0
-    private var hpL2: Double = 0
-    private var hpR1: Double = 0
-    private var hpR2: Double = 0
-    private var lpL1: Double = 0
-    private var lpL2: Double = 0
-    private var lpR1: Double = 0
-    private var lpR2: Double = 0
-
-    static let lowCutoffHz: Double = 220
-    static let highCutoffHz: Double = 6500
-
-    mutating func configure(sampleRate: Double) {
-        highPass = VocalBiquad.highPass(cutoff: Self.lowCutoffHz, sampleRate: sampleRate)
-        lowPass = VocalBiquad.lowPass(cutoff: Self.highCutoffHz, sampleRate: sampleRate)
-        reset()
-    }
-
-    mutating func reset() {
-        hpL1 = 0
-        hpL2 = 0
-        hpR1 = 0
-        hpR2 = 0
-        lpL1 = 0
-        lpL2 = 0
-        lpR1 = 0
-        lpR2 = 0
-    }
-
-    /// Returns the mid component ((L + R) / 2) of only the 220 Hz to 6,500 Hz band.
-    @inline(__always)
-    mutating func centerBandMid(left: Double, right: Double) -> Double {
-        // Left channel: high-pass then low-pass.
-        let lHp = highPass.b0 * left + hpL1
-        hpL1 = highPass.b1 * left - highPass.a1 * lHp + hpL2
-        hpL2 = highPass.b2 * left - highPass.a2 * lHp
-        let lBand = lowPass.b0 * lHp + lpL1
-        lpL1 = lowPass.b1 * lHp - lowPass.a1 * lBand + lpL2
-        lpL2 = lowPass.b2 * lHp - lowPass.a2 * lBand
-
-        // Right channel: high-pass then low-pass.
-        let rHp = highPass.b0 * right + hpR1
-        hpR1 = highPass.b1 * right - highPass.a1 * rHp + hpR2
-        hpR2 = highPass.b2 * right - highPass.a2 * rHp
-        let rBand = lowPass.b0 * rHp + lpR1
-        lpR1 = lowPass.b1 * rHp - lowPass.a1 * rBand + lpR2
-        lpR2 = lowPass.b2 * rHp - lowPass.a2 * rBand
-
-        return 0.5 * (lBand + rBand)
-    }
-}
-
-/// Per-deck real-time vocal remover. Filter memory belongs to one tap, so the two
-/// crossfade decks never share filter state.
-final class VocalRemoverProcessor {
+/// Real-time stereo Mid/Side vocal cancellation.
+/// A Linkwitz-Riley 4th-order low-pass at 180 Hz (two cascaded biquad low-pass sections,
+/// Q = 0.7071) splits the lows. The high band is `input - low`, so low + high equals the
+/// original signal exactly and reduction 0.0 is the untouched stereo mix.
+final class VocalRemoverDSP {
     private let state: VocalRemoverState
-    private var filter = VocalBandFilter()
+    private var lowPass = BiquadCoefficients()
+    // Per-channel state for the two cascaded low-pass sections.
+    private var l1z1: Double = 0
+    private var l1z2: Double = 0
+    private var l2z1: Double = 0
+    private var l2z2: Double = 0
+    private var r1z1: Double = 0
+    private var r1z2: Double = 0
+    private var r2z1: Double = 0
+    private var r2z2: Double = 0
     private var currentReduction: Double = 0
     private var lastGeneration: UInt64 = 0
+
+    static let crossoverHz: Double = 180
 
     init(state: VocalRemoverState) {
         self.state = state
@@ -149,144 +103,269 @@ final class VocalRemoverProcessor {
 
     func configure(sampleRate: Double) {
         let fs = sampleRate > 0 ? sampleRate : 44100
-        filter.configure(sampleRate: fs)
+        lowPass = BiquadCoefficients.lowPass(cutoff: Self.crossoverHz, sampleRate: fs)
+        resetFilters()
         let snap = state.snapshot()
         currentReduction = snap.reduction
         lastGeneration = snap.generation
     }
 
-    func process(buffers: UnsafeMutableAudioBufferListPointer, frames: Int) {
+    private func resetFilters() {
+        l1z1 = 0
+        l1z2 = 0
+        l2z1 = 0
+        l2z2 = 0
+        r1z1 = 0
+        r1z2 = 0
+        r2z1 = 0
+        r2z2 = 0
+    }
+
+    func process(left: UnsafeMutablePointer<Float>, right: UnsafeMutablePointer<Float>, frames: Int) {
         guard frames > 0 else { return }
         let snap = state.snapshot()
+        if snap.bypass {
+            currentReduction = snap.reduction
+            lastGeneration = snap.generation
+            return
+        }
         let target = snap.reduction
         if snap.generation != lastGeneration {
             lastGeneration = snap.generation
-            filter.reset()
+            resetFilters()
             currentReduction = target
         }
-        // At 0.0 the buffer is left untouched, so the output equals the normal stereo mix.
+        // At 0.0 the buffer is left untouched, so the output equals the original stereo mix.
         if target <= 0.000001 && currentReduction <= 0.000001 {
             currentReduction = 0
             return
         }
         let step = (target - currentReduction) / Double(frames)
+        let c = lowPass
+        var l1z1 = self.l1z1
+        var l1z2 = self.l1z2
+        var l2z1 = self.l2z1
+        var l2z2 = self.l2z2
+        var r1z1 = self.r1z1
+        var r1z2 = self.r1z2
+        var r2z1 = self.r2z1
+        var r2z2 = self.r2z2
+        var gain = currentReduction
+        for i in 0..<frames {
+            let inL = Double(left[i])
+            let inR = Double(right[i])
 
-        // Non-interleaved stereo (the format AVPlayer taps deliver).
-        if buffers.count >= 2,
-           buffers[0].mNumberChannels == 1,
-           buffers[1].mNumberChannels == 1,
-           let lRaw = buffers[0].mData,
-           let rRaw = buffers[1].mData {
-            let left = lRaw.assumingMemoryBound(to: Float.self)
-            let right = rRaw.assumingMemoryBound(to: Float.self)
-            var gain = currentReduction
-            var f = filter
-            for frame in 0..<frames {
-                let l = Double(left[frame])
-                let r = Double(right[frame])
-                let midBand = f.centerBandMid(left: l, right: r)
-                left[frame] = Float(l - gain * midBand)
-                right[frame] = Float(r - gain * midBand)
-                gain += step
-            }
-            filter = f
-            currentReduction = target
+            // LR4 low-pass: two cascaded 2nd-order low-pass sections per channel.
+            let lStage1 = c.b0 * inL + l1z1
+            l1z1 = c.b1 * inL - c.a1 * lStage1 + l1z2
+            l1z2 = c.b2 * inL - c.a2 * lStage1
+            let lowL = c.b0 * lStage1 + l2z1
+            l2z1 = c.b1 * lStage1 - c.a1 * lowL + l2z2
+            l2z2 = c.b2 * lStage1 - c.a2 * lowL
+
+            let rStage1 = c.b0 * inR + r1z1
+            r1z1 = c.b1 * inR - c.a1 * rStage1 + r1z2
+            r1z2 = c.b2 * inR - c.a2 * rStage1
+            let lowR = c.b0 * rStage1 + r2z1
+            r2z1 = c.b1 * rStage1 - c.a1 * lowR + r2z2
+            r2z2 = c.b2 * rStage1 - c.a2 * lowR
+
+            // Complementary high band: high = input - low, so low + high == input.
+            let highL = inL - lowL
+            let highR = inR - lowR
+            let side = (highL - highR) * 0.5
+            let mid = (highL + highR) * 0.5
+            let midGain = 1.0 - gain
+            let outL = lowL + side + mid * midGain
+            let outR = lowR - side + mid * midGain
+            left[i] = Float(max(-1.0, min(1.0, outL)))
+            right[i] = Float(max(-1.0, min(1.0, outR)))
+            gain += step
+        }
+        self.l1z1 = l1z1
+        self.l1z2 = l1z2
+        self.l2z1 = l2z1
+        self.l2z2 = l2z2
+        self.r1z1 = r1z1
+        self.r1z2 = r1z2
+        self.r2z1 = r2z1
+        self.r2z2 = r2z2
+        currentReduction = target
+    }
+
+    func processInterleaved(samples: UnsafeMutablePointer<Float>, channelStride: Int, frames: Int) {
+        guard frames > 0, channelStride >= 2 else { return }
+        let snap = state.snapshot()
+        if snap.bypass {
+            currentReduction = snap.reduction
+            lastGeneration = snap.generation
             return
         }
-
-        // Interleaved stereo fallback. Mono or other layouts are left untouched.
-        if buffers.count >= 1,
-           buffers[0].mNumberChannels >= 2,
-           let raw = buffers[0].mData {
-            let samples = raw.assumingMemoryBound(to: Float.self)
-            let channelStride = Int(buffers[0].mNumberChannels)
-            var gain = currentReduction
-            var f = filter
-            for frame in 0..<frames {
-                let base = frame * channelStride
-                let l = Double(samples[base])
-                let r = Double(samples[base + 1])
-                let midBand = f.centerBandMid(left: l, right: r)
-                samples[base] = Float(l - gain * midBand)
-                samples[base + 1] = Float(r - gain * midBand)
-                gain += step
-            }
-            filter = f
+        let target = snap.reduction
+        if snap.generation != lastGeneration {
+            lastGeneration = snap.generation
+            resetFilters()
             currentReduction = target
         }
+        if target <= 0.000001 && currentReduction <= 0.000001 {
+            currentReduction = 0
+            return
+        }
+        let step = (target - currentReduction) / Double(frames)
+        let c = lowPass
+        var l1z1 = self.l1z1
+        var l1z2 = self.l1z2
+        var l2z1 = self.l2z1
+        var l2z2 = self.l2z2
+        var r1z1 = self.r1z1
+        var r1z2 = self.r1z2
+        var r2z1 = self.r2z1
+        var r2z2 = self.r2z2
+        var gain = currentReduction
+        for i in 0..<frames {
+            let base = i * channelStride
+            let inL = Double(samples[base])
+            let inR = Double(samples[base + 1])
+
+            let lStage1 = c.b0 * inL + l1z1
+            l1z1 = c.b1 * inL - c.a1 * lStage1 + l1z2
+            l1z2 = c.b2 * inL - c.a2 * lStage1
+            let lowL = c.b0 * lStage1 + l2z1
+            l2z1 = c.b1 * lStage1 - c.a1 * lowL + l2z2
+            l2z2 = c.b2 * lStage1 - c.a2 * lowL
+
+            let rStage1 = c.b0 * inR + r1z1
+            r1z1 = c.b1 * inR - c.a1 * rStage1 + r1z2
+            r1z2 = c.b2 * inR - c.a2 * rStage1
+            let lowR = c.b0 * rStage1 + r2z1
+            r2z1 = c.b1 * rStage1 - c.a1 * lowR + r2z2
+            r2z2 = c.b2 * rStage1 - c.a2 * lowR
+
+            let highL = inL - lowL
+            let highR = inR - lowR
+            let side = (highL - highR) * 0.5
+            let mid = (highL + highR) * 0.5
+            let midGain = 1.0 - gain
+            let outL = lowL + side + mid * midGain
+            let outR = lowR - side + mid * midGain
+            samples[base] = Float(max(-1.0, min(1.0, outL)))
+            samples[base + 1] = Float(max(-1.0, min(1.0, outR)))
+            gain += step
+        }
+        self.l1z1 = l1z1
+        self.l1z2 = l1z2
+        self.l2z1 = l2z1
+        self.l2z2 = l2z2
+        self.r1z1 = r1z1
+        self.r1z2 = r1z2
+        self.r2z1 = r2z1
+        self.r2z2 = r2z2
+        currentReduction = target
     }
 }
 
-/// Per-deck tap context shared by the equalizer and the vocal remover.
-final class AudioTapContext {
-    let equalizer: EqualizerState
-    let vocal: VocalRemoverProcessor
+// MARK: - Custom Audio Unit effect node
 
-    init(equalizer: EqualizerState, vocal: VocalRemoverProcessor) {
-        self.equalizer = equalizer
-        self.vocal = vocal
+private func fourCharCode(_ string: String) -> FourCharCode {
+    var result: FourCharCode = 0
+    for char in string.utf16.prefix(4) {
+        result = (result << 8) + FourCharCode(char)
+    }
+    return result
+}
+
+private let vocalRemoverComponentDescription = AudioComponentDescription(
+    componentType: kAudioUnitType_Effect,
+    componentSubType: fourCharCode("vrmv"),
+    componentManufacturer: fourCharCode("reso"),
+    componentFlags: 0,
+    componentFlagsMask: 0
+)
+
+/// In-process AUAudioUnit that runs the Mid/Side render block inside AVAudioEngine.
+final class VocalRemoverAudioUnit: AUAudioUnit {
+    let inputBus: AUAudioUnitBus
+    let outputBus: AUAudioUnitBus
+    var _internalRenderBlock: AUInternalRenderBlock
+    var configureDSP: ((Double) -> Void)?
+
+    public override init(componentDescription: AudioComponentDescription, options: AudioComponentInstantiationOptions = []) throws {
+        let audioFormat = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        inputBus = try AUAudioUnitBus(format: audioFormat)
+        outputBus = try AUAudioUnitBus(format: audioFormat)
+        _internalRenderBlock = { _, _, _, _, _, _, _ in return kAudioUnitErr_Uninitialized }
+        try super.init(componentDescription: componentDescription, options: options)
+    }
+
+    public override var inputBusses: AUAudioUnitBusArray {
+        AUAudioUnitBusArray(audioUnit: self, busType: .input, busses: [inputBus])
+    }
+
+    public override var outputBusses: AUAudioUnitBusArray {
+        AUAudioUnitBusArray(audioUnit: self, busType: .output, busses: [outputBus])
+    }
+
+    public override var internalRenderBlock: AUInternalRenderBlock {
+        _internalRenderBlock
+    }
+
+    public override func allocateRenderResources() throws {
+        try super.allocateRenderResources()
+        configureDSP?(outputBus.format.sampleRate)
     }
 }
 
-/// MTAudioProcessingTap callbacks that process each real-time audio buffer for AVPlayer.
-/// Vocal reduction runs first, then the existing 10-band equalizer. If the tap cannot be
-/// created, the item has no audio mix and AVPlayer plays the unprocessed audio normally.
-enum VocalRemoverTap {
-    private static let initCallback: MTAudioProcessingTapInitCallback = { _, clientInfo, tapStorageOut in
-        tapStorageOut.pointee = clientInfo
+/// AVAudioUnitEffect wrapper that can be attached to AVAudioEngine.
+final class VocalRemoverEffectNode: AVAudioUnitEffect {
+    private static let registerOnce: Void = {
+        AUAudioUnit.registerSubclass(
+            VocalRemoverAudioUnit.self,
+            as: vocalRemoverComponentDescription,
+            name: "Resonance:VocalRemover",
+            version: 1
+        )
+    }()
+
+    convenience init(state: VocalRemoverState, format: AVAudioFormat) {
+        _ = Self.registerOnce
+        self.init(audioComponentDescription: vocalRemoverComponentDescription)
+        let dsp = VocalRemoverDSP(state: state)
+        dsp.configure(sampleRate: format.sampleRate)
+        if let audioUnit = self.auAudioUnit as? VocalRemoverAudioUnit {
+            try? audioUnit.inputBus.setFormat(format)
+            try? audioUnit.outputBus.setFormat(format)
+            audioUnit._internalRenderBlock = Self.makeRenderBlock(dsp: dsp)
+            audioUnit.configureDSP = { rate in dsp.configure(sampleRate: rate) }
+        }
     }
 
-    private static let finalizeCallback: MTAudioProcessingTapFinalizeCallback = { _ in
-        // The context is owned by PlayerEngine for the lifetime of the engine.
-    }
-
-    private static let prepareCallback: MTAudioProcessingTapPrepareCallback = { tap, _, processingFormat in
-        let storage = MTAudioProcessingTapGetStorage(tap)
-        let context = Unmanaged<AudioTapContext>.fromOpaque(storage).takeUnretainedValue()
-        let format = processingFormat.pointee
-        let sampleRate = format.mSampleRate > 0 ? Double(format.mSampleRate) : 44100
-        let channels = Int(format.mChannelsPerFrame)
-        context.equalizer.configure(sampleRate: sampleRate, channels: channels)
-        context.vocal.configure(sampleRate: sampleRate)
-    }
-
-    private static let unprepareCallback: MTAudioProcessingTapUnprepareCallback = { _ in }
-
-    private static let processCallback: MTAudioProcessingTapProcessCallback = { tap, numberFrames, _, bufferListInOut, numberFramesOut, flagsOut in
-        let status = MTAudioProcessingTapGetSourceAudio(tap, numberFrames, bufferListInOut, flagsOut, nil, numberFramesOut)
-        if status != noErr { return }
-        let frames = Int(numberFramesOut.pointee)
-        if frames <= 0 { return }
-        let storage = MTAudioProcessingTapGetStorage(tap)
-        let context = Unmanaged<AudioTapContext>.fromOpaque(storage).takeUnretainedValue()
-        let buffers = UnsafeMutableAudioBufferListPointer(bufferListInOut)
-        context.vocal.process(buffers: buffers, frames: frames)
-        context.equalizer.process(buffers: buffers, frames: frames)
-    }
-
-    static func makeAudioMix(for asset: AVAsset, context: AudioTapContext) async -> AVAudioMix? {
-        do {
-            let tracks = try await asset.loadTracks(withMediaType: .audio)
-            guard let track = tracks.first else { return nil }
-            var callbacks = MTAudioProcessingTapCallbacks(
-                version: kMTAudioProcessingTapCallbacksVersion_0,
-                clientInfo: Unmanaged.passUnretained(context).toOpaque(),
-                init: initCallback,
-                finalize: finalizeCallback,
-                prepare: prepareCallback,
-                unprepare: unprepareCallback,
-                process: processCallback
-            )
-            var tap: MTAudioProcessingTap?
-            let status = MTAudioProcessingTapCreate(kCFAllocatorDefault, &callbacks, kMTAudioProcessingTapCreationFlag_PostEffects, &tap)
-            guard status == noErr, let tap else { return nil }
-            let params = AVMutableAudioMixInputParameters(track: track)
-            params.audioTapProcessor = tap
-            let mix = AVMutableAudioMix()
-            mix.inputParameters = [params]
-            return mix
-        } catch {
-            return nil
+    private static func makeRenderBlock(dsp: VocalRemoverDSP) -> AUInternalRenderBlock {
+        return { actionFlags, timestamp, frameCount, _, outputData, _, pullInputBlock in
+            guard let pullInputBlock else { return kAudioUnitErr_NoConnection }
+            let status = pullInputBlock(actionFlags, timestamp, frameCount, 0, outputData)
+            if status != noErr { return status }
+            let frames = Int(frameCount)
+            let buffers = UnsafeMutableAudioBufferListPointer(outputData)
+            if buffers.count >= 2,
+               buffers[0].mNumberChannels == 1,
+               buffers[1].mNumberChannels == 1,
+               let lRaw = buffers[0].mData,
+               let rRaw = buffers[1].mData {
+                let left = lRaw.assumingMemoryBound(to: Float.self)
+                let right = rRaw.assumingMemoryBound(to: Float.self)
+                dsp.process(left: left, right: right, frames: frames)
+            } else if buffers.count == 1,
+                      buffers[0].mNumberChannels >= 2,
+                      let raw = buffers[0].mData {
+                let samples = raw.assumingMemoryBound(to: Float.self)
+                dsp.processInterleaved(
+                    samples: samples,
+                    channelStride: Int(buffers[0].mNumberChannels),
+                    frames: frames
+                )
+            }
+            // Mono or other layouts pass through untouched.
+            return noErr
         }
     }
 }

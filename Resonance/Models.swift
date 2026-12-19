@@ -79,7 +79,7 @@ struct AlbumGroup: Identifiable, Hashable {
 // MARK: - Preferences
 
 struct Preferences: Codable {
-    var eqEnabled: Bool = true
+    var eqEnabled: Bool = false
     var eqGains: [Double] = Array(repeating: 0, count: 10)
     var shuffle: Bool = false
     var lastTrackId: String?
@@ -98,7 +98,7 @@ struct Preferences: Codable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        eqEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .eqEnabled)) ?? true
+        eqEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .eqEnabled)) ?? false
         let rawGains = (try? c.decodeIfPresent([Double].self, forKey: .eqGains)) ?? []
         eqGains = Preferences.normalizeEqGains(rawGains)
         shuffle = (try? c.decodeIfPresent(Bool.self, forKey: .shuffle)) ?? false

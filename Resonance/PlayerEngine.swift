@@ -3,20 +3,23 @@ import AVFoundation
 import MediaPlayer
 import UIKit
 import Combine
+import QuartzCore
 
-/// AVPlayer-based playback engine with two decks for gapless playback and crossfades,
-/// Lock Screen / Dynamic Island metadata, remote commands, and the native equalizer tap.
+/// AVAudioEngine playback engine with two AVAudioPlayerNode decks for gapless playback
+/// and crossfades. Audio flows through a real-time Mid/Side vocal remover and an optional
+/// 10-band AVAudioUnitEQ before the main mixer. Lock Screen metadata, remote commands,
+/// interruptions and background audio are handled here.
 final class PlayerEngine: NSObject, ObservableObject {
     @Published var currentTrackId: String?
     @Published var isPlaying = false
     /// Current playback time. Not @Published on purpose: time ticks are sent through
     /// timePublisher so only views that display time re-render at the observer rate.
     private(set) var currentTime: Double = 0
-    /// Publishes playback time on the main queue at the AVPlayer observer cadence (~30 Hz).
+    /// Publishes playback time on the main queue at 60 Hz.
     let timePublisher = PassthroughSubject<Double, Never>()
     @Published var duration: Double = 0
     @Published var shuffle = false
-    @Published var eqEnabled = true
+    @Published var eqEnabled = false
     @Published var eqGains: [Double] = Array(repeating: 0, count: 10)
     @Published var playbackError: String?
     @Published var isAirPlayActive = false
@@ -31,7 +34,22 @@ final class PlayerEngine: NSObject, ObservableObject {
     var gaplessPlayback = true
     var crossfadeSeconds: Double = 0
 
-    private let decks: [AVPlayer] = [AVPlayer(), AVPlayer()]
+    /// 0.0 = original stereo mix, 1.0 = full mid cancellation.
+    /// Kept on the engine so the value persists across track changes during the session.
+    @Published private(set) var vocalReduction: Double = 0
+
+    // MARK: AVAudioEngine graph
+
+    private let engine = AVAudioEngine()
+    private let playerNodes: [AVAudioPlayerNode] = [AVAudioPlayerNode(), AVAudioPlayerNode()]
+    private let preMixer = AVAudioMixerNode()
+    private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
+    private let vocalRemoverState: VocalRemoverState
+    private let vocalEffectNode: VocalRemoverEffectNode
+    private let engineFormat: AVAudioFormat
+
+    // MARK: Playback state
+
     private var activeDeck = 0
     private var loadedTrackId: String?
     private var standbyTrackId: String?
@@ -39,43 +57,98 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var baseQueue: [String] = []
     private var activeQueue: [String] = []
     private var queueIndex = -1
-    private var loadGeneration = 0
     private var crossfadeStarted = false
     private var fadeTimer: Timer?
-    private var timeObservers: [(player: AVPlayer, token: Any)] = []
-    private var endTokens: [NSObjectProtocol?] = [nil, nil]
-    private var failTokens: [NSObjectProtocol?] = [nil, nil]
+    private var displayLink: CADisplayLink?
+    private var notificationTokens: [NSObjectProtocol] = []
     private var lastNowPlayingUpdate = 0.0
     private var wasPlayingBeforeInterruption = false
-    private let eqState = EqualizerState()
-    private let vocalRemoverState = VocalRemoverState()
-    private var tapContexts: [AudioTapContext] = []
-    /// 0.0 = normal stereo mix, 1.0 = maximum center-vocal cancellation.
-    /// Kept on the engine so the value persists across track changes during the session.
-    @Published private(set) var vocalReduction: Double = 0
+
+    private var activeFile: AVAudioFile?
+    private var standbyFile: AVAudioFile?
+    private var activeFileSampleRate: Double = 44100
+    private var activeFileFrameCount: AVAudioFramePosition = 0
+    private var activeStartFrame: AVAudioFramePosition = 0
+    private var activeStartTime: Double = 0
+    private var activeNodeScheduled = false
+    private var nodeGenerations: [Int] = [0, 0]
 
     override init() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .default, options: [])
+        try? session.setActive(true)
+        let rate = session.sampleRate > 0 ? session.sampleRate : 44100
+        let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 2)
+            ?? AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2)!
+        let state = VocalRemoverState()
+        vocalRemoverState = state
+        engineFormat = format
+        vocalEffectNode = VocalRemoverEffectNode(state: state, format: format)
         super.init()
-        tapContexts = decks.map { _ in
-            AudioTapContext(
-                equalizer: eqState,
-                vocal: VocalRemoverProcessor(state: vocalRemoverState)
-            )
-        }
-        configureAudioSession()
-        for deck in decks {
-            deck.automaticallyWaitsToMinimizeStalling = false
-            deck.actionAtItemEnd = .pause
-        }
-        registerTimeObservers()
+        configureEngine()
         configureRemoteCommands()
         configureNotifications()
+        startTimeUpdates()
     }
 
     deinit {
+        displayLink?.invalidate()
         fadeTimer?.invalidate()
-        for entry in timeObservers {
-            entry.player.removeTimeObserver(entry.token)
+        for token in notificationTokens {
+            NotificationCenter.default.removeObserver(token)
+        }
+    }
+
+    // MARK: Engine setup
+
+    private func configureEngine() {
+        engine.attach(playerNodes[0])
+        engine.attach(playerNodes[1])
+        engine.attach(preMixer)
+        engine.attach(vocalEffectNode)
+        engine.attach(eqNode)
+
+        engine.connect(playerNodes[0], to: preMixer, format: engineFormat)
+        engine.connect(playerNodes[1], to: preMixer, format: engineFormat)
+        engine.connect(preMixer, to: vocalEffectNode, format: engineFormat)
+        engine.connect(vocalEffectNode, to: eqNode, format: engineFormat)
+        engine.connect(eqNode, to: engine.mainMixerNode, format: engineFormat)
+
+        configureEqualizer()
+        engine.prepare()
+    }
+
+    private func configureEqualizer() {
+        let freqs = eqFrequencies
+        for (i, band) in eqNode.bands.enumerated() {
+            band.filterType = .parametric
+            band.frequency = Float(i < freqs.count ? freqs[i] : 1000)
+            band.bandwidth = 1.0
+            band.gain = 0
+            band.bypass = true
+        }
+        eqNode.globalGain = 0
+        applyEqualizer()
+    }
+
+    private func applyEqualizer() {
+        let gains = Preferences.normalizeEqGains(eqGains)
+        for (i, band) in eqNode.bands.enumerated() {
+            let gain = (eqEnabled && i < gains.count) ? Float(gains[i]) : 0
+            band.gain = gain
+            band.bypass = !eqEnabled || gain == 0
+        }
+    }
+
+    private func ensureEngineRunning() {
+        if engine.isRunning { return }
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            engine.prepare()
+            try engine.start()
+        } catch {
+            playbackError = "Could not start audio playback: \(error.localizedDescription)"
+            isPlaying = false
         }
     }
 
@@ -89,7 +162,7 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     private func configureNotifications() {
         let nc = NotificationCenter.default
-        nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+        notificationTokens.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
             guard let self,
                   let info = note.userInfo,
                   let raw = info[AVAudioSessionInterruptionTypeKey] as? UInt,
@@ -101,23 +174,40 @@ final class PlayerEngine: NSObject, ObservableObject {
                 if let optRaw = info[AVAudioSessionInterruptionOptionKey] as? UInt,
                    AVAudioSession.InterruptionOptions(rawValue: optRaw).contains(.shouldResume),
                    self.wasPlayingBeforeInterruption {
+                    self.configureAudioSession()
                     self.resume()
                 }
             }
-        }
-        nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
+        })
+        notificationTokens.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.updateRouteState()
-        }
-        nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
+        })
+        notificationTokens.append(nc.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { [weak self] _ in
             self?.configureAudioSession()
             self?.updateRouteState()
-        }
+            self?.handleEngineConfigurationChange()
+        })
+        notificationTokens.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            self?.handleEngineConfigurationChange()
+        })
         updateRouteState()
     }
 
     private func updateRouteState() {
         let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
         isAirPlayActive = outputs.contains(where: { $0.portType == .airPlay })
+    }
+
+    private func handleEngineConfigurationChange() {
+        updateRouteState()
+        guard loadedTrackId != nil, isPlaying else { return }
+        let wasRunning = engine.isRunning
+        ensureEngineRunning()
+        guard engine.isRunning else { return }
+        if !wasRunning {
+            rescheduleActiveFromCurrentTime()
+            playerNodes[activeDeck].play()
+        }
     }
 
     // MARK: Remote commands and Now Playing
@@ -280,23 +370,22 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     func resume() {
         guard loadedTrackId != nil, !isPlaying else { return }
-        if let d = decks[activeDeck].currentItem?.duration {
-            let s = CMTimeGetSeconds(d)
-            if s.isFinite && s > 0 { duration = s }
-        }
         if duration > 0 && currentTime >= duration - 0.08 {
-            decks[activeDeck].seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-            vocalRemoverState.requestFilterReset()
-            setCurrentTime(0)
+            seek(to: 0)
         }
-        try? AVAudioSession.sharedInstance().setActive(true)
-        decks[activeDeck].play()
+        let wasRunning = engine.isRunning
+        ensureEngineRunning()
+        guard engine.isRunning else { return }
+        if !wasRunning || !activeNodeScheduled {
+            rescheduleActiveFromCurrentTime()
+        }
+        playerNodes[activeDeck].play()
         isPlaying = true
         updateNowPlaying()
     }
 
     func pause() {
-        decks[activeDeck].pause()
+        playerNodes[activeDeck].pause()
         isPlaying = false
         updateNowPlaying()
     }
@@ -312,13 +401,27 @@ final class PlayerEngine: NSObject, ObservableObject {
         let clamped = max(0, min(seconds, upper))
         vocalRemoverState.requestFilterReset()
         setCurrentTime(clamped)
-        let time = CMTime(seconds: clamped, preferredTimescale: 600)
-        decks[activeDeck].seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            DispatchQueue.main.async {
-                self?.updateNowPlayingProgress(clamped)
+        updateNowPlayingProgress(clamped)
+        guard let file = activeFile else { return }
+        let wasPlaying = isPlaying
+        stopNode(activeDeck)
+        activeNodeScheduled = false
+        let startFrame = framePosition(for: clamped)
+        activeStartFrame = startFrame
+        activeStartTime = Double(startFrame) / max(1, activeFileSampleRate)
+        if startFrame >= file.length {
+            isPlaying = false
+            updateNowPlaying()
+            return
+        }
+        scheduleFile(file, onNode: activeDeck, startingFrame: startFrame)
+        activeNodeScheduled = true
+        if wasPlaying {
+            ensureEngineRunning()
+            if engine.isRunning {
+                playerNodes[activeDeck].play()
             }
         }
-        updateNowPlayingProgress(clamped)
     }
 
     func skipBy(_ delta: Double) {
@@ -385,10 +488,10 @@ final class PlayerEngine: NSObject, ObservableObject {
     func setEQ(enabled: Bool, gains: [Double]) {
         eqEnabled = enabled
         eqGains = Preferences.normalizeEqGains(gains.isEmpty ? eqGains : gains)
-        eqState.update(enabled: enabled, gains: eqGains)
+        applyEqualizer()
     }
 
-    /// Updates vocal reduction from 0.0 (full stereo mix) to 1.0 (maximum center-vocal removal).
+    /// Updates vocal reduction from 0.0 (original stereo) to 1.0 (full mid cancellation).
     /// The change is applied on the next audio buffer without stopping playback.
     func setVocalReduction(_ value: Double) {
         let clamped = value.isFinite ? max(0, min(1, value)) : 0
@@ -403,11 +506,10 @@ final class PlayerEngine: NSObject, ObservableObject {
         activeQueue.removeAll { $0 == trackId }
         if loadedTrackId == trackId {
             cancelStandby()
-            loadGeneration += 1
-            decks[activeDeck].pause()
-            decks[activeDeck].replaceCurrentItem(with: nil)
+            stopNode(activeDeck)
+            activeNodeScheduled = false
+            activeFile = nil
             vocalRemoverState.requestFilterReset()
-            clearEndObservers(forDeck: activeDeck)
             loadedTrackId = nil
             currentTrackId = nil
             isPlaying = false
@@ -423,13 +525,11 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     func stopAndClear() {
         cancelStandby()
-        loadGeneration += 1
-        for (i, deck) in decks.enumerated() {
-            deck.pause()
-            deck.replaceCurrentItem(with: nil)
-            deck.volume = 1
-            clearEndObservers(forDeck: i)
+        for i in 0..<playerNodes.count {
+            stopNode(i)
         }
+        activeNodeScheduled = false
+        activeFile = nil
         vocalRemoverState.requestFilterReset()
         loadedTrackId = nil
         currentTrackId = nil
@@ -443,55 +543,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         updateNowPlaying()
     }
 
-    // MARK: Loading and item observers
-
-    private func registerTimeObservers() {
-        let interval = CMTime(seconds: 1.0 / 30.0, preferredTimescale: 600)
-        for (index, player) in decks.enumerated() {
-            let token = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-                guard let self, self.activeDeck == index else { return }
-                self.handleTimeUpdate(time)
-            }
-            timeObservers.append((player, token))
-        }
-    }
-
-    private func clearEndObservers(forDeck index: Int) {
-        if let token = endTokens[index] {
-            NotificationCenter.default.removeObserver(token)
-            endTokens[index] = nil
-        }
-        if let token = failTokens[index] {
-            NotificationCenter.default.removeObserver(token)
-            failTokens[index] = nil
-        }
-    }
-
-    private func registerEndObservers(for item: AVPlayerItem, deck index: Int) {
-        clearEndObservers(forDeck: index)
-        endTokens[index] = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
-            guard let self, self.activeDeck == index else { return }
-            self.handleTrackEnded()
-        }
-        failTokens[index] = NotificationCenter.default.addObserver(forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main) { [weak self] note in
-            guard let self, self.activeDeck == index else { return }
-            let err = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            self.playbackError = err?.localizedDescription ?? "Playback failed."
-            self.isPlaying = false
-            self.updateNowPlaying()
-        }
-    }
-
-    private func makeItem(for track: Track, deck index: Int) async -> AVPlayerItem {
-        let url = audioURLProvider(track)
-        let asset = AVURLAsset(url: url)
-        let item = AVPlayerItem(asset: asset)
-        if tapContexts.indices.contains(index),
-           let mix = await VocalRemoverTap.makeAudioMix(for: asset, context: tapContexts[index]) {
-            item.audioMix = mix
-        }
-        return item
-    }
+    // MARK: File loading and scheduling
 
     private func loadAndPlay(trackId: String, autoplay: Bool) {
         guard let track = track(withId: trackId) else {
@@ -503,11 +555,8 @@ final class PlayerEngine: NSObject, ObservableObject {
             playbackError = "Audio file not found for \(track.title)."
             return
         }
-        loadGeneration += 1
-        let gen = loadGeneration
+        cancelStandby()
         let deckIdx = activeDeck
-        let player = decks[deckIdx]
-        standbyTrackId = nil
         vocalRemoverState.requestFilterReset()
         loadedTrackId = trackId
         currentTrackId = trackId
@@ -517,46 +566,125 @@ final class PlayerEngine: NSObject, ObservableObject {
         crossfadeStarted = false
         queueIndex = activeQueue.firstIndex(of: trackId) ?? queueIndex
 
-        Task { [weak self] in
-            guard let self else { return }
-            let item = await self.makeItem(for: track, deck: deckIdx)
-            await MainActor.run {
-                guard gen == self.loadGeneration else { return }
-                self.clearEndObservers(forDeck: deckIdx)
-                player.replaceCurrentItem(with: item)
-                player.volume = 1
-                self.registerEndObservers(for: item, deck: deckIdx)
-                if autoplay {
-                    try? AVAudioSession.sharedInstance().setActive(true)
-                    player.play()
-                    self.isPlaying = true
-                    self.onTrackPlayed?(trackId)
-                } else {
-                    self.isPlaying = false
-                }
-                self.updateNowPlaying()
+        let file: AVAudioFile
+        do {
+            file = try AVAudioFile(forReading: url)
+        } catch {
+            stopNode(deckIdx)
+            activeNodeScheduled = false
+            activeFile = nil
+            isPlaying = false
+            playbackError = "Could not open \(track.title): \(error.localizedDescription)"
+            updateNowPlaying()
+            return
+        }
+        let sampleRate = file.processingFormat.sampleRate > 0 ? file.processingFormat.sampleRate : 44100
+        activeFile = file
+        activeFileSampleRate = sampleRate
+        activeFileFrameCount = file.length
+        activeStartFrame = 0
+        activeStartTime = 0
+        vocalRemoverState.bypass = file.processingFormat.channelCount < 2
+        if file.length > 0 {
+            duration = Double(file.length) / sampleRate
+        }
+        stopNode(deckIdx)
+        playerNodes[deckIdx].volume = 1
+        scheduleFile(file, onNode: deckIdx, startingFrame: 0)
+        activeNodeScheduled = true
+        if autoplay {
+            ensureEngineRunning()
+            if engine.isRunning {
+                playerNodes[deckIdx].play()
+                isPlaying = true
+                onTrackPlayed?(trackId)
+            } else {
+                isPlaying = false
+            }
+        } else {
+            isPlaying = false
+        }
+        updateNowPlaying()
+    }
+
+    private func scheduleFile(_ file: AVAudioFile, onNode index: Int, startingFrame: AVAudioFramePosition) {
+        let node = playerNodes[index]
+        nodeGenerations[index] += 1
+        let gen = nodeGenerations[index]
+        let totalFrames = file.length
+        let remaining = max(0, totalFrames - startingFrame)
+        guard remaining > 0 else { return }
+        node.scheduleSegment(
+            file,
+            startingFrame: startingFrame,
+            frameCount: AVAudioFrameCount(remaining),
+            at: nil,
+            completionCallbackType: .dataPlayedBack
+        ) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard self.nodeGenerations[index] == gen else { return }
+                guard self.activeDeck == index else { return }
+                self.activeNodeScheduled = false
+                self.handleTrackEnded()
             }
         }
     }
 
+    private func stopNode(_ index: Int) {
+        nodeGenerations[index] += 1
+        playerNodes[index].stop()
+        playerNodes[index].volume = 1
+    }
+
+    private func framePosition(for seconds: Double) -> AVAudioFramePosition {
+        let sr = activeFileSampleRate > 0 ? activeFileSampleRate : 44100
+        let frame = AVAudioFramePosition((max(0, seconds) * sr).rounded())
+        if let file = activeFile {
+            return max(0, min(frame, file.length))
+        }
+        return max(0, frame)
+    }
+
+    private func rescheduleActiveFromCurrentTime() {
+        guard let file = activeFile else { return }
+        stopNode(activeDeck)
+        let startFrame = framePosition(for: currentTime)
+        activeStartFrame = startFrame
+        activeStartTime = Double(startFrame) / max(1, activeFileSampleRate)
+        scheduleFile(file, onNode: activeDeck, startingFrame: startFrame)
+        activeNodeScheduled = true
+    }
+
     // MARK: Time updates, gapless and crossfade
 
-    private func handleTimeUpdate(_ time: CMTime) {
-        let t = CMTimeGetSeconds(time)
-        guard t.isFinite else { return }
+    private func startTimeUpdates() {
+        let link = CADisplayLink(target: self, selector: #selector(handleDisplayLink(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
 
-        if let itemDuration = decks[activeDeck].currentItem?.duration {
-            let s = CMTimeGetSeconds(itemDuration)
-            if s.isFinite && s > 0 && abs(duration - s) > 0.05 {
-                duration = s
-            }
+    @objc private func handleDisplayLink(_ link: CADisplayLink) {
+        guard isPlaying, loadedTrackId != nil else { return }
+        updatePlaybackTime()
+    }
+
+    private func updatePlaybackTime() {
+        let node = playerNodes[activeDeck]
+        if let nodeTime = node.lastRenderTime, let playerTime = node.playerTime(forNodeTime: nodeTime) {
+            let elapsed = Double(playerTime.sampleTime) / max(1, playerTime.sampleRate)
+            let t = activeStartTime + elapsed
+            let upper = duration > 0 ? duration : t
+            setCurrentTime(max(0, min(t, upper)))
         }
-        setCurrentTime(Swift.max(0, min(t, duration > 0 ? Swift.max(duration, t) : t)))
-
-        if abs(currentTime - lastNowPlayingUpdate) >= 1.0 && isPlaying {
+        if abs(currentTime - lastNowPlayingUpdate) >= 1.0 {
             updateNowPlayingProgress(currentTime)
         }
+        checkTransitions()
+    }
 
+    private func checkTransitions() {
         guard isPlaying, loadedTrackId != nil, !crossfadeStarted, duration > 0 else { return }
         let remaining = duration - currentTime
         guard nextTrackId() != nil else { return }
@@ -589,9 +717,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         if let nextId = nextTrackId(), nextId != loadedTrackId || activeQueue.count == 1 {
             if nextId == loadedTrackId {
                 seek(to: 0)
-                decks[activeDeck].play()
-                isPlaying = true
-                updateNowPlaying()
+                resume()
             } else {
                 cancelStandby()
                 queueIndex = activeQueue.firstIndex(of: nextId) ?? queueIndex
@@ -600,7 +726,8 @@ final class PlayerEngine: NSObject, ObservableObject {
         } else {
             isPlaying = false
             setCurrentTime(duration)
-            decks[activeDeck].pause()
+            playerNodes[activeDeck].pause()
+            activeNodeScheduled = false
             updateNowPlaying()
         }
     }
@@ -611,24 +738,17 @@ final class PlayerEngine: NSObject, ObservableObject {
         guard let track = track(withId: nextId) else { return }
         let url = audioURLProvider(track)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
-        let deckIdx = 1 - activeDeck
-        standbyLoading = true
-        let gen = loadGeneration
-
-        Task { [weak self] in
-            guard let self else { return }
-            let item = await self.makeItem(for: track, deck: deckIdx)
-            await MainActor.run {
-                self.standbyLoading = false
-                guard gen == self.loadGeneration else { return }
-                guard self.nextTrackId() == nextId else { return }
-                let standby = self.decks[deckIdx]
-                self.clearEndObservers(forDeck: deckIdx)
-                standby.replaceCurrentItem(with: item)
-                standby.volume = 1
-                self.registerEndObservers(for: item, deck: deckIdx)
-                self.standbyTrackId = nextId
-            }
+        let standbyIdx = 1 - activeDeck
+        do {
+            let file = try AVAudioFile(forReading: url)
+            standbyFile = file
+            standbyTrackId = nextId
+            stopNode(standbyIdx)
+            playerNodes[standbyIdx].volume = 1
+            scheduleFile(file, onNode: standbyIdx, startingFrame: 0)
+        } catch {
+            standbyFile = nil
+            standbyTrackId = nil
         }
     }
 
@@ -638,32 +758,33 @@ final class PlayerEngine: NSObject, ObservableObject {
         crossfadeStarted = false
         standbyLoading = false
         standbyTrackId = nil
+        standbyFile = nil
         let standbyIdx = 1 - activeDeck
-        let standby = decks[standbyIdx]
-        standby.pause()
-        standby.replaceCurrentItem(with: nil)
-        standby.volume = 1
-        clearEndObservers(forDeck: standbyIdx)
+        stopNode(standbyIdx)
     }
 
     private func startCrossfade() {
-        guard !crossfadeStarted, let standbyId = standbyTrackId, standbyId == nextTrackId() else { return }
+        guard !crossfadeStarted, let standbyId = standbyTrackId, standbyId == nextTrackId(), standbyFile != nil else { return }
         crossfadeStarted = true
         let oldIdx = activeDeck
         let newIdx = 1 - oldIdx
-        let oldPlayer = decks[oldIdx]
-        let newPlayer = decks[newIdx]
-        let fade = Swift.max(0.3, crossfadeSeconds)
-        newPlayer.volume = 0
-        newPlayer.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero)
-        newPlayer.play()
+        let oldNode = playerNodes[oldIdx]
+        let newNode = playerNodes[newIdx]
+        let fade = max(0.3, crossfadeSeconds)
+        newNode.volume = 0
+        ensureEngineRunning()
+        guard engine.isRunning else {
+            crossfadeStarted = false
+            return
+        }
+        newNode.play()
         let start = Date()
         fadeTimer?.invalidate()
         fadeTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             guard let self else { return }
             let progress = min(1, max(0, Date().timeIntervalSince(start) / fade))
-            newPlayer.volume = Float(progress)
-            oldPlayer.volume = Float(1 - progress)
+            newNode.volume = Float(progress)
+            oldNode.volume = Float(1 - progress)
             if progress >= 1 {
                 self.fadeTimer?.invalidate()
                 self.fadeTimer = nil
@@ -678,14 +799,13 @@ final class PlayerEngine: NSObject, ObservableObject {
         fadeTimer = nil
         let oldIdx = activeDeck
         let newIdx = 1 - oldIdx
-        let oldPlayer = decks[oldIdx]
-        let newPlayer = decks[newIdx]
-        newPlayer.volume = 1
-        if newPlayer.timeControlStatus != .playing { newPlayer.play() }
-        oldPlayer.pause()
-        oldPlayer.volume = 1
-        oldPlayer.replaceCurrentItem(with: nil)
-        clearEndObservers(forDeck: oldIdx)
+        let newNode = playerNodes[newIdx]
+        newNode.volume = 1
+        ensureEngineRunning()
+        if engine.isRunning && !newNode.isPlaying {
+            newNode.play()
+        }
+        stopNode(oldIdx)
         activeDeck = newIdx
         standbyTrackId = nil
         standbyLoading = false
@@ -694,8 +814,21 @@ final class PlayerEngine: NSObject, ObservableObject {
         queueIndex = activeQueue.firstIndex(of: trackId) ?? queueIndex
         loadedTrackId = trackId
         currentTrackId = trackId
+        activeFile = standbyFile
+        standbyFile = nil
+        if let file = activeFile {
+            let sr = file.processingFormat.sampleRate > 0 ? file.processingFormat.sampleRate : 44100
+            activeFileSampleRate = sr
+            activeFileFrameCount = file.length
+            duration = Double(file.length) / sr
+            vocalRemoverState.bypass = file.processingFormat.channelCount < 2
+        } else {
+            duration = track.duration > 0 ? track.duration : duration
+        }
+        activeStartFrame = 0
+        activeStartTime = 0
+        activeNodeScheduled = activeFile != nil
         setCurrentTime(0)
-        duration = track.duration > 0 ? track.duration : duration
         isPlaying = true
         updateNowPlaying()
         onTrackPlayed?(trackId)
