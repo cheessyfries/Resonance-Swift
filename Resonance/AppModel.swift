@@ -42,6 +42,8 @@ final class AppModel: ObservableObject {
     @Published var playbackOriginAlbum: AlbumGroup?
     @Published var activeTab: Tab = .library
     @Published var prefs = Preferences()
+    @Published private(set) var eqEnabled: Bool = true
+    @Published private(set) var eqGains: [Double] = EqualizerBand.flatGains
     @Published var optionsTarget: OptionsTarget?
     @Published var showingNowPlaying = false
     @Published var lyricsOffsetMs = 0
@@ -54,6 +56,7 @@ final class AppModel: ObservableObject {
 
     let store = LibraryStore.shared
     let player = PlayerEngine()
+    private let equalizerStore = EqualizerSettingsStore.shared
     private var cancellables = Set<AnyCancellable>()
     private var autoLyricsAttempted = Set<String>()
 
@@ -70,6 +73,11 @@ final class AppModel: ObservableObject {
         player.audioURLProvider = { [weak self] track in self?.store.audioURL(for: track) ?? track.resolvedAudioURL }
         player.artworkProvider = { [weak self] track in self?.store.artworkImage(named: track.artworkName) }
         player.onTrackPlayed = { [weak self] id in self?.handleTrackPlayed(id) }
+
+        let savedEqualizer = equalizerStore.load()
+        eqEnabled = savedEqualizer.enabled
+        eqGains = savedEqualizer.gains
+        player.setEQ(enabled: eqEnabled, gains: eqGains)
 
         if let last = prefs.lastTrackId, tracks.contains(where: { $0.id == last }) {
             let queue = tracks.sorted { $0.addedAt > $1.addedAt }.map { $0.id }
@@ -501,6 +509,56 @@ final class AppModel: ObservableObject {
     func toggleWordSync() {
         prefs.wordSyncEnabled.toggle()
         savePrefs()
+    }
+
+    // MARK: Graphic Equalizer
+
+    var activeEQPreset: EqualizerPreset? {
+        EqualizerPreset.matching(gains: eqGains)
+    }
+
+    var activeEQPresetName: String {
+        activeEQPreset?.name ?? EqualizerPreset.customName
+    }
+
+    var isEQActive: Bool {
+        eqEnabled && eqGains.contains { abs($0) >= 0.001 }
+    }
+
+    func setEQEnabled(_ enabled: Bool) {
+        guard eqEnabled != enabled else { return }
+        eqEnabled = enabled
+        commitEQ()
+    }
+
+    func selectEQPreset(_ preset: EqualizerPreset) {
+        let gains = EqualizerBand.normalized(preset.gains)
+        guard gains != eqGains else { return }
+        eqGains = gains
+        commitEQ()
+    }
+
+    func updateEQGain(band: Int, gain: Double) {
+        guard eqGains.indices.contains(band) else { return }
+        var updated = eqGains
+        updated[band] = EqualizerBand.clamp(gain)
+        guard updated != eqGains else { return }
+        eqGains = updated
+        commitEQ()
+    }
+
+    func resetEQ() {
+        guard eqGains != EqualizerBand.flatGains else { return }
+        eqGains = EqualizerBand.flatGains
+        commitEQ()
+    }
+
+    private func commitEQ() {
+        let normalized = EqualizerBand.normalized(eqGains)
+        if normalized != eqGains { eqGains = normalized }
+        player.setEQ(enabled: eqEnabled, gains: normalized)
+        let presetId = EqualizerPreset.matching(gains: normalized)?.id ?? EqualizerPreset.customId
+        equalizerStore.save(EqualizerState(enabled: eqEnabled, presetId: presetId, gains: normalized))
     }
 
     var currentTrack: Track? {

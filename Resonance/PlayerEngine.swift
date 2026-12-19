@@ -7,8 +7,8 @@ import QuartzCore
 import Darwin
 
 /// AVAudioEngine playback engine with two AVAudioPlayerNode decks for gapless playback
-/// and crossfades. Each player node connects directly to the main mixer with the source
-/// file format, with no effects in the audio path.
+/// and crossfades. Both decks feed a shared 10-band AVAudioUnitEQ and then the main mixer,
+/// with each player node using the source file format.
 final class PlayerEngine: NSObject, ObservableObject {
     @Published var currentTrackId: String?
     @Published var isPlaying = false
@@ -36,6 +36,10 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     private let engine = AVAudioEngine()
     private let playerNodes: [AVAudioPlayerNode] = [AVAudioPlayerNode(), AVAudioPlayerNode()]
+    // An effect node has one input, so a small deck mixer sums both decks into it:
+    // playerNode -> deckMixer -> eqNode -> engine.mainMixerNode.
+    private let deckMixer = AVAudioMixerNode()
+    private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
     private var connectedFormats: [AVAudioFormat?] = [nil, nil]
 
     // MARK: Playback state
@@ -89,9 +93,37 @@ final class PlayerEngine: NSObject, ObservableObject {
     private func configureEngine() {
         engine.attach(playerNodes[0])
         engine.attach(playerNodes[1])
+        engine.attach(deckMixer)
+        engine.attach(eqNode)
+        configureEqualizerBands()
+
+        let mixerFormat = engine.mainMixerNode.outputFormat(forBus: 0)
+        let graphFormat: AVAudioFormat
+        if mixerFormat.sampleRate > 0, mixerFormat.channelCount > 0 {
+            graphFormat = mixerFormat
+        } else if let standard = AVAudioFormat(standardFormatWithSampleRate: 44100, channels: 2) {
+            graphFormat = standard
+        } else {
+            graphFormat = mixerFormat
+        }
+        engine.connect(deckMixer, to: eqNode, format: graphFormat)
+        engine.connect(eqNode, to: engine.mainMixerNode, format: graphFormat)
     }
 
-    /// Routes a player node straight into the main mixer using the source file format.
+    private func configureEqualizerBands() {
+        for (index, band) in eqNode.bands.enumerated() where index < EqualizerBand.frequencies.count {
+            band.filterType = .parametric
+            band.frequency = EqualizerBand.frequencies[index]
+            band.bandwidth = 1.0
+            band.gain = 0
+            band.bypass = false
+        }
+        eqNode.bypass = true
+        eqNode.globalGain = 0
+    }
+
+    /// Routes a player node into the shared deck mixer using the source file format.
+    /// The deck mixer feeds the 10-band EQ, which feeds the main mixer.
     private func connectPlayerNode(_ index: Int, format: AVAudioFormat) {
         let node = playerNodes[index]
         if let connected = connectedFormats[index],
@@ -102,7 +134,13 @@ final class PlayerEngine: NSObject, ObservableObject {
             return
         }
         engine.disconnectNodeOutput(node)
-        engine.connect(node, to: engine.mainMixerNode, format: format)
+        engine.connect(
+            node,
+            to: deckMixer,
+            fromBus: 0,
+            toBus: AVAudioNodeBus(index),
+            format: format
+        )
         connectedFormats[index] = format
     }
 
@@ -293,6 +331,41 @@ final class PlayerEngine: NSObject, ObservableObject {
             if valid.count > 1 { return valid[0] }
         }
         return valid.first
+    }
+
+    // MARK: Equalizer
+
+    /// Applies the master switch and all 10 band gains on the main thread.
+    /// Bypassed or Flat settings leave the audio path untouched.
+    func setEQ(enabled: Bool, gains: [Double]) {
+        let normalized = EqualizerBand.normalized(gains)
+        if Thread.isMainThread {
+            applyEqualizer(enabled: enabled, gains: normalized)
+        } else {
+            DispatchQueue.main.async { [weak self] in
+                self?.applyEqualizer(enabled: enabled, gains: normalized)
+            }
+        }
+    }
+
+    private func applyEqualizer(enabled: Bool, gains: [Double]) {
+        let normalized = EqualizerBand.normalized(gains)
+        let hasNonZeroGain = normalized.contains { abs($0) >= 0.001 }
+        let shouldProcess = enabled && hasNonZeroGain
+
+        if shouldProcess {
+            eqNode.globalGain = Float(EqualizerBand.preampGain(for: normalized))
+            for (index, band) in eqNode.bands.enumerated() where index < normalized.count {
+                band.gain = Float(normalized[index])
+            }
+            eqNode.bypass = false
+        } else {
+            eqNode.bypass = true
+            eqNode.globalGain = 0
+            for (index, band) in eqNode.bands.enumerated() where index < normalized.count {
+                band.gain = Float(normalized[index])
+            }
+        }
     }
 
     // MARK: Public transport API

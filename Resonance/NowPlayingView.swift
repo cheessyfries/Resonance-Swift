@@ -7,6 +7,7 @@ struct NowPlayingView: View {
     @EnvironmentObject private var player: PlayerEngine
     @State private var isShowingLyrics = false
     @State private var isShowingLyricsFilePicker = false
+    @State private var isShowingEqualizer = false
     @State private var lyricsImportError: String?
 
     private var track: Track? { model.currentTrack }
@@ -39,6 +40,14 @@ struct NowPlayingView: View {
                 }
             )
             .ignoresSafeArea()
+        }
+        .sheet(isPresented: $isShowingEqualizer) {
+            EqualizerPanel()
+                .environmentObject(model)
+                .presentationDetents([.fraction(0.82), .large])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
+                .presentationBackground(.ultraThinMaterial)
         }
     }
 
@@ -263,7 +272,7 @@ struct NowPlayingView: View {
     }
 
     private var controlsSection: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 10) {
             Button {
                 model.toggleShuffle()
             } label: {
@@ -273,6 +282,29 @@ struct NowPlayingView: View {
                     .frame(width: 40, height: 40)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(player.shuffle ? "Disable shuffle" : "Enable shuffle")
+
+            Button {
+                isShowingEqualizer = true
+            } label: {
+                Image(systemName: "slider.vertical.3")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(model.isEQActive ? Color.accentColor : Color.white.opacity(0.8))
+                    .frame(width: 40, height: 40)
+                    .background(
+                        Capsule().fill(model.isEQActive ? Color.accentColor.opacity(0.18) : Color.clear)
+                    )
+                    .overlay(
+                        Capsule().strokeBorder(
+                            model.isEQActive ? Color.accentColor.opacity(0.35) : Color.clear,
+                            lineWidth: 1
+                        )
+                    )
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Graphic Equalizer")
+            .accessibilityValue(equalizerAccessibilityValue)
+            .accessibilityHint("Opens the 10-band equalizer")
 
             Button {
                 player.prev()
@@ -280,9 +312,10 @@ struct NowPlayingView: View {
                 Image(systemName: "backward.fill")
                     .font(.system(size: 23, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 42, height: 44)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Previous track")
 
             Button {
                 player.togglePlay()
@@ -299,6 +332,7 @@ struct NowPlayingView: View {
                 }
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
 
             Button {
                 player.next()
@@ -306,9 +340,10 @@ struct NowPlayingView: View {
                 Image(systemName: "forward.fill")
                     .font(.system(size: 23, weight: .semibold))
                     .foregroundStyle(.white)
-                    .frame(width: 44, height: 44)
+                    .frame(width: 42, height: 44)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Next track")
 
             Button {
                 withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
@@ -329,6 +364,13 @@ struct NowPlayingView: View {
             .buttonStyle(.plain)
             .accessibilityLabel(isShowingLyrics ? "Hide lyrics" : "Show lyrics")
         }
+    }
+
+    private var equalizerAccessibilityValue: String {
+        if !model.eqEnabled {
+            return "Off"
+        }
+        return model.isEQActive ? "\(model.activeEQPresetName), on" : "Flat, on"
     }
 
     private func utilityRow(_ track: Track) -> some View {
