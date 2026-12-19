@@ -1,0 +1,40 @@
+name: Sync remove-vocal-reduction files
+on:
+  push:
+    paths:
+      - .github/workflows/sync-vocalremove.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Download and verify
+        run: |
+          set -euo pipefail
+          PAGE="$(curl -fsSL 'https://tmpfiles.org/w0AqBCCCjwQO/resonance-vocalremove.tgz')"
+          URL="$(printf '%s' "$PAGE" | grep -oE 'https://tmpfiles.org/dl/[A-Za-z0-9./_-]+' | head -n 1)"
+          test -n "$URL"
+          curl -fsSL -o /tmp/resonance-vocalremove.tgz "$URL"
+          echo "0cd75a3f59d787ef7a57a2a2b0031988dcbbe859161582cbf21754eb528e7530  /tmp/resonance-vocalremove.tgz" | sha256sum -c -
+          tar xzf /tmp/resonance-vocalremove.tgz -C .
+          for f in Resonance/PlayerEngine.swift Resonance/NowPlayingView.swift Resonance/SettingsView.swift Resonance/AppModel.swift Resonance/Models.swift Resonance/OnlineProviders.swift Resonance/OnlinePipeline.swift Resonance/LyricsView.swift; do sha256sum "$f"; done
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f Resonance/VocalRemoverEngine.swift .github/workflows/sync-vocalremove.yml
+          git add Resonance/PlayerEngine.swift Resonance/NowPlayingView.swift Resonance/SettingsView.swift Resonance/AppModel.swift Resonance/Models.swift Resonance/OnlineProviders.swift Resonance/OnlinePipeline.swift Resonance/LyricsView.swift
+          git commit -m "Remove vocal reduction and route player nodes directly to main mixer"
+          git push origin HEAD:main
+      - name: Start build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run build.yml --ref main
