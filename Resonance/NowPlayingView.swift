@@ -265,105 +265,132 @@ struct NowPlayingView: View {
                 }
             }
             Spacer()
-            AirPlayButton()
-                .frame(width: 38, height: 38)
-                .background(Circle().fill(Color.white.opacity(player.isAirPlayActive ? 0.2 : 0.07)))
+            HStack(spacing: 10) {
+                equalizerButton
+                AirPlayButton()
+                    .frame(width: 38, height: 38)
+                    .background(Circle().fill(Color.white.opacity(player.isAirPlayActive ? 0.2 : 0.07)))
+            }
         }
     }
 
-    private var controlsSection: some View {
-        HStack(spacing: 10) {
-            Button {
-                model.toggleShuffle()
-            } label: {
-                Image(systemName: "shuffle")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(player.shuffle ? Color.accentColor : Color.white.opacity(0.65))
-                    .frame(width: 40, height: 40)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(player.shuffle ? "Disable shuffle" : "Enable shuffle")
-
-            Button {
-                isShowingEqualizer = true
-            } label: {
-                Image(systemName: "slider.vertical.3")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(model.isEQActive ? Color.accentColor : Color.white.opacity(0.8))
-                    .frame(width: 40, height: 40)
-                    .background(
-                        Capsule().fill(model.isEQActive ? Color.accentColor.opacity(0.18) : Color.clear)
+    private var equalizerButton: some View {
+        Button {
+            isShowingEqualizer = true
+        } label: {
+            Image(systemName: "slider.vertical.3")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(model.isEQActive ? Color.accentColor : Color.white.opacity(0.8))
+                .frame(width: 38, height: 38)
+                .background(
+                    Circle().fill(model.isEQActive ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.07))
+                )
+                .overlay(
+                    Circle().strokeBorder(
+                        model.isEQActive ? Color.accentColor.opacity(0.35) : Color.clear,
+                        lineWidth: 1
                     )
-                    .overlay(
-                        Capsule().strokeBorder(
-                            model.isEQActive ? Color.accentColor.opacity(0.35) : Color.clear,
-                            lineWidth: 1
-                        )
-                    )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Graphic Equalizer")
-            .accessibilityValue(equalizerAccessibilityValue)
-            .accessibilityHint("Opens the 10-band equalizer")
-
-            Button {
-                player.prev()
-            } label: {
-                Image(systemName: "backward.fill")
-                    .font(.system(size: 23, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 42, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Previous track")
-
-            Button {
-                player.togglePlay()
-            } label: {
-                ZStack {
-                    Circle()
-                        .fill(Color.white)
-                        .frame(width: 68, height: 68)
-                        .shadow(color: Color.white.opacity(0.25), radius: 16, y: 4)
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundStyle(.black)
-                        .offset(x: player.isPlaying ? 0 : 2)
-                }
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
-
-            Button {
-                player.next()
-            } label: {
-                Image(systemName: "forward.fill")
-                    .font(.system(size: 23, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .frame(width: 42, height: 44)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Next track")
-
-            Button {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
-                    isShowingLyrics.toggle()
-                }
-            } label: {
-                Image(systemName: "text.quote")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(isShowingLyrics ? Color.white : Color.white.opacity(0.8))
-                    .frame(width: 40, height: 40)
-                    .background(
-                        Capsule().fill(isShowingLyrics ? Color.white.opacity(0.16) : Color.clear)
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(isShowingLyrics ? Color.white.opacity(0.28) : Color.clear, lineWidth: 1)
-                    )
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(isShowingLyrics ? "Hide lyrics" : "Show lyrics")
+                )
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Graphic Equalizer")
+        .accessibilityValue(equalizerAccessibilityValue)
+        .accessibilityHint("Opens the 10-band equalizer")
+    }
+
+    private var controlsSection: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                shuffleButton
+                Spacer(minLength: 0)
+                lyricsButton
+            }
+            HStack(spacing: 10) {
+                previousButton
+                playPauseButton
+                nextButton
+            }
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private var shuffleButton: some View {
+        Button {
+            model.toggleShuffle()
+        } label: {
+            Image(systemName: "shuffle")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(player.shuffle ? Color.accentColor : Color.white.opacity(0.65))
+                .frame(width: 40, height: 40)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(player.shuffle ? "Disable shuffle" : "Enable shuffle")
+    }
+
+    private var previousButton: some View {
+        Button {
+            player.prev()
+        } label: {
+            Image(systemName: "backward.fill")
+                .font(.system(size: 23, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Previous track")
+    }
+
+    private var playPauseButton: some View {
+        Button {
+            player.togglePlay()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: 68, height: 68)
+                    .shadow(color: Color.white.opacity(0.25), radius: 16, y: 4)
+                Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 26, weight: .bold))
+                    .foregroundStyle(.black)
+                    .offset(x: player.isPlaying ? 0 : 2)
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+    }
+
+    private var nextButton: some View {
+        Button {
+            player.next()
+        } label: {
+            Image(systemName: "forward.fill")
+                .font(.system(size: 23, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 42, height: 44)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Next track")
+    }
+
+    private var lyricsButton: some View {
+        Button {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                isShowingLyrics.toggle()
+            }
+        } label: {
+            Image(systemName: "text.quote")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(isShowingLyrics ? Color.white : Color.white.opacity(0.8))
+                .frame(width: 40, height: 40)
+                .background(
+                    Capsule().fill(isShowingLyrics ? Color.white.opacity(0.16) : Color.clear)
+                )
+                .overlay(
+                    Capsule().strokeBorder(isShowingLyrics ? Color.white.opacity(0.28) : Color.clear, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isShowingLyrics ? "Hide lyrics" : "Show lyrics")
     }
 
     private var equalizerAccessibilityValue: String {
