@@ -27,6 +27,5 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add Resonance/NowPlayingView.swift
           git rm .github/workflows/sync-nowplaying-header.yml
-          git commit -m "Move Graphic Equalizer button to Now Playing header" -m "Place it beside AirPlay and center the transport controls with equal side widths." -m "🤖 Generated with Freebuff
-Co-Authored-By: Freebuff <noreply@freebuff.com>"
+          git commit -m "Move Graphic Equalizer button to Now Playing header" -m "Place it beside AirPlay and center the transport controls with equal side widths." -m "$(printf '🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>')"
           git push origin main
