@@ -65,6 +65,21 @@ struct LyricWord: Hashable {
     var text: String
     var startTime: Double
     var endTime: Double?
+    /// True when the source has word-separating whitespace after this token.
+    /// Defaults to true so older and non-TTML sources keep normal word spacing.
+    var hasTrailingSpace: Bool = true
+}
+
+struct LyricWordGroup: Hashable {
+    var syllables: [LyricWord]
+
+    var text: String {
+        syllables.map(\.text).joined()
+    }
+
+    var hasTrailingSpace: Bool {
+        syllables.last?.hasTrailingSpace ?? false
+    }
 }
 
 struct LyricLine: Hashable {
@@ -74,6 +89,43 @@ struct LyricLine: Hashable {
     var words: [LyricWord]?
     var stanzaBreakBefore: Bool = false
     var isBackground: Bool = false
+}
+
+extension LyricLine {
+    /// Groups consecutive syllables that belong to the same word.
+    /// A syllable with `hasTrailingSpace == true` ends its word group.
+    var wordGroups: [LyricWordGroup] {
+        guard let words, !words.isEmpty else { return [] }
+        var groups: [LyricWordGroup] = []
+        var current: [LyricWord] = []
+        for word in words {
+            current.append(word)
+            if word.hasTrailingSpace {
+                groups.append(LyricWordGroup(syllables: current))
+                current = []
+            }
+        }
+        if !current.isEmpty {
+            groups.append(LyricWordGroup(syllables: current))
+        }
+        return groups
+    }
+}
+
+extension Array where Element == LyricWord {
+    /// Joins syllable text and inserts a space only after tokens with recorded trailing whitespace.
+    var joinedLyricText: String {
+        var result = ""
+        for (index, word) in enumerated() {
+            result += word.text
+            if word.hasTrailingSpace && index < count - 1 {
+                if !(result.last?.isWhitespace ?? false) {
+                    result += " "
+                }
+            }
+        }
+        return result
+    }
 }
 
 enum LyricsSource: String, Codable {

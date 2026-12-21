@@ -103,9 +103,13 @@ extension LyricsParser {
                     } else {
                         wEnd = endMs
                     }
-                    let hasTrailing = wText.last?.isWhitespace ?? false
-                    let spacer = (wIdx < words.count - 1 && !hasTrailing) ? " " : ""
-                    spans.append("<span begin=\"\(formatTtmlClockMs(wStart))\" end=\"\(formatTtmlClockMs(max(wStart, wEnd)))\">\(escapeXml(wText + spacer))</span>")
+                    var tokenText = wText
+                    while let last = tokenText.last, last.isWhitespace {
+                        tokenText.removeLast()
+                    }
+                    if tokenText.isEmpty { continue }
+                    let span = "<span begin=\"\(formatTtmlClockMs(wStart))\" end=\"\(formatTtmlClockMs(max(wStart, wEnd)))\">\(escapeXml(tokenText))</span>"
+                    spans.append(wIdx < words.count - 1 ? span + " " : span)
                 }
                 let joined = spans.joined()
                 if !joined.isEmpty {
@@ -213,7 +217,23 @@ extension LyricsParser {
                 for (wIdx, w) in line.words.enumerated() {
                     let nextWStart: Double? = wIdx + 1 < line.words.count ? line.words[wIdx + 1].startMs : nil
                     let wEnd = w.endMs ?? nextWStart ?? lineEnd
-                    spans.append("<span begin=\"\(formatTtmlClockMs(w.startMs))\" end=\"\(formatTtmlClockMs(max(w.startMs, wEnd)))\">\(escapeXml(w.text))</span>")
+                    var core = w.text
+                    var leadingSpace = false
+                    var trailingSpace = false
+                    while let first = core.first, first.isWhitespace {
+                        leadingSpace = true
+                        core.removeFirst()
+                    }
+                    while let last = core.last, last.isWhitespace {
+                        trailingSpace = true
+                        core.removeLast()
+                    }
+                    if core.isEmpty { continue }
+                    var piece = ""
+                    if leadingSpace { piece += " " }
+                    piece += "<span begin=\"\(formatTtmlClockMs(w.startMs))\" end=\"\(formatTtmlClockMs(max(w.startMs, wEnd)))\">\(escapeXml(core))</span>"
+                    if trailingSpace { piece += " " }
+                    spans.append(piece)
                 }
                 pNodes.append("<p begin=\"\(beginAttr)\" end=\"\(endAttr)\">\(spans.joined())</p>")
             } else {

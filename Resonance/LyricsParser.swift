@@ -60,6 +60,7 @@ final class TTMLNode {
     var attrs: [String: String]
     var children: [TTMLChild] = []
     weak var parent: TTMLNode?
+    var hasTrailingSpace: Bool = false
 
     init(name: String, attrs: [String: String], parent: TTMLNode?) {
         self.name = name
@@ -85,6 +86,8 @@ enum TTMLChild {
 final class TTMLXMLDelegate: NSObject, XMLParserDelegate {
     let root = TTMLNode(name: "document", attrs: [:], parent: nil)
     private var stack: [TTMLNode] = []
+    private var lastEndedSpan: TTMLNode?
+    private var pendingSpanWhitespace = false
     var failed = false
 
     override init() {
@@ -92,8 +95,40 @@ final class TTMLXMLDelegate: NSObject, XMLParserDelegate {
         stack = [root]
     }
 
+    private var isInsideParagraph: Bool {
+        stack.contains { $0.name == "p" }
+    }
+
+    private var isInsideSpan: Bool {
+        stack.contains { $0.name == "span" }
+    }
+
+    private func flushPendingSpanWhitespace() {
+        if pendingSpanWhitespace, let lastEndedSpan {
+            lastEndedSpan.hasTrailingSpace = true
+        }
+        pendingSpanWhitespace = false
+    }
+
     func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?, qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
         let local = elementName.split(separator: ":").last.map(String.init)?.lowercased() ?? elementName.lowercased()
+
+        if local == "p" {
+            lastEndedSpan = nil
+            pendingSpanWhitespace = false
+        } else if local == "span" {
+            if isInsideParagraph && !isInsideSpan {
+                flushPendingSpanWhitespace()
+            } else {
+                pendingSpanWhitespace = false
+            }
+        } else if local == "br" {
+            if isInsideParagraph && !isInsideSpan {
+                lastEndedSpan = nil
+                pendingSpanWhitespace = false
+            }
+        }
+
         var attrs: [String: String] = [:]
         for (k, v) in attributeDict {
             let lowerKey = k.lowercased()
@@ -107,7 +142,21 @@ final class TTMLXMLDelegate: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
-        if stack.count > 1 { stack.removeLast() }
+        let local = elementName.split(separator: ":").last.map(String.init)?.lowercased() ?? elementName.lowercased()
+        var endedNode: TTMLNode?
+        if stack.count > 1 {
+            endedNode = stack.removeLast()
+        }
+        if local == "span" {
+            if let node = endedNode {
+                node.hasTrailingSpace = false
+                lastEndedSpan = node
+            }
+            pendingSpanWhitespace = false
+        } else if local == "p" {
+            lastEndedSpan = nil
+            pendingSpanWhitespace = false
+        }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
@@ -116,6 +165,16 @@ final class TTMLXMLDelegate: NSObject, XMLParserDelegate {
             current.children[current.children.count - 1] = .text(existing + string)
         } else {
             current.children.append(.text(string))
+        }
+
+        guard isInsideParagraph && !isInsideSpan else { return }
+        if string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if lastEndedSpan != nil {
+                pendingSpanWhitespace = true
+            }
+        } else {
+            pendingSpanWhitespace = false
+            lastEndedSpan = nil
         }
     }
 

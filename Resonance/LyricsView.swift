@@ -59,6 +59,61 @@ struct FlowLayout: Layout {
     }
 }
 
+// MARK: - Word group rendering
+
+/// Draws one word group: all syllables of a word stay together with zero spacing.
+/// Each syllable keeps its own start and end time for karaoke highlighting.
+struct LyricWordGroupView: View {
+    let group: LyricWordGroup
+    let isActive: Bool
+    let isPast: Bool
+    let time: Double
+    let wordSyncEnabled: Bool
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 0) {
+            ForEach(Array(group.syllables.enumerated()), id: \.offset) { _, syllable in
+                syllableView(syllable)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
+    private func syllableView(_ word: LyricWord) -> some View {
+        if isActive && wordSyncEnabled {
+            let start = word.startTime
+            let floorEnd = start + 0.05
+            let end = Swift.max(word.endTime ?? floorEnd, floorEnd)
+            let progress = min(1, max(0, (time - start) / max(0.05, end - start)))
+            Text(word.text)
+                .foregroundStyle(wordGradient(progress: progress, started: time >= start))
+        } else {
+            Text(word.text)
+                .foregroundStyle(isActive ? Color.white : (isPast ? Color.white.opacity(0.56) : Color.white.opacity(0.30)))
+        }
+    }
+
+    private func wordGradient(progress: Double, started: Bool) -> LinearGradient {
+        let lit = Color.white
+        let dim = Color.white.opacity(0.32)
+        if !started || progress >= 1 {
+            let c = started ? lit : dim
+            return LinearGradient(stops: [.init(color: c, location: 0), .init(color: c, location: 1)], startPoint: .leading, endPoint: .trailing)
+        }
+        return LinearGradient(
+            stops: [
+                .init(color: lit, location: 0),
+                .init(color: lit, location: progress),
+                .init(color: dim, location: min(1, progress + 0.03)),
+                .init(color: dim, location: 1)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
+    }
+}
+
 // MARK: - Lyrics view
 
 struct LyricsView: View {
@@ -855,14 +910,20 @@ private struct LyricLineRow: View, Equatable {
         lhs.wordSyncEnabled == rhs.wordSyncEnabled
     }
 
-    private var words: [LyricWord] { line.words ?? [] }
+    private var wordGroups: [LyricWordGroup] { line.wordGroups }
 
     var body: some View {
         Group {
-            if !words.isEmpty {
+            if !wordGroups.isEmpty {
                 FlowLayout(spacing: 5) {
-                    ForEach(Array(words.enumerated()), id: \.offset) { _, word in
-                        wordView(word)
+                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, group in
+                        LyricWordGroupView(
+                            group: group,
+                            isActive: isActive,
+                            isPast: isPast,
+                            time: time,
+                            wordSyncEnabled: wordSyncEnabled
+                        )
                     }
                 }
                 .font(Font.system(size: 27, weight: .bold))
@@ -879,40 +940,6 @@ private struct LyricLineRow: View, Equatable {
         .animation(.easeOut(duration: 0.22), value: isActive)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
-    }
-
-    @ViewBuilder
-    private func wordView(_ word: LyricWord) -> some View {
-        if isActive && wordSyncEnabled {
-            let start = word.startTime
-            let floorEnd = start + 0.05
-            let end = Swift.max(word.endTime ?? floorEnd, floorEnd)
-            let progress = min(1, max(0, (time - start) / max(0.05, end - start)))
-            Text(word.text)
-                .foregroundStyle(wordGradient(progress: progress, started: time >= start))
-        } else {
-            Text(word.text)
-                .foregroundStyle(isActive ? Color.white : (isPast ? Color.white.opacity(0.56) : Color.white.opacity(0.30)))
-        }
-    }
-
-    private func wordGradient(progress: Double, started: Bool) -> LinearGradient {
-        let lit = Color.white
-        let dim = Color.white.opacity(0.32)
-        if !started || progress >= 1 {
-            let c = started ? lit : dim
-            return LinearGradient(stops: [.init(color: c, location: 0), .init(color: c, location: 1)], startPoint: .leading, endPoint: .trailing)
-        }
-        return LinearGradient(
-            stops: [
-                .init(color: lit, location: 0),
-                .init(color: lit, location: progress),
-                .init(color: dim, location: min(1, progress + 0.03)),
-                .init(color: dim, location: 1)
-            ],
-            startPoint: .leading,
-            endPoint: .trailing
-        )
     }
 }
 
