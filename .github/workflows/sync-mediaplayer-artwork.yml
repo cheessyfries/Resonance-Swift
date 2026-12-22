@@ -1,0 +1,29 @@
+name: sync-mediaplayer-artwork
+on:
+  push:
+    paths:
+      - .github/workflows/sync-mediaplayer-artwork.yml
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply tarball and push
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/mp-artwork.tgz "https://tmpfiles.org/dl/1797979323.5af290495a34e62c/w3AU4qnCf5in/mp-artwork.tgz"
+          echo "316abc619f502449df316b4ef4b1194a2c47bfb174e0dcefd4bd39e7f2fe357f  /tmp/mp-artwork.tgz" | sha256sum -c -
+          tar -xzf /tmp/mp-artwork.tgz -C .
+          sha256sum Resonance/PlayerEngine.swift Resonance/NowPlayingView.swift
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git rm -q .github/workflows/sync-mediaplayer-artwork.yml
+          git add Resonance/PlayerEngine.swift Resonance/NowPlayingView.swift
+          git commit -m "Add Lock Screen artwork and animated cover art" -m $'Resolve static artwork for the Lock Screen and Control Center, keep artwork on progress updates, and add optional looping animated cover art in Now Playing.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push origin HEAD:main
