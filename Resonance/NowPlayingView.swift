@@ -1,6 +1,7 @@
 import SwiftUI
 import Combine
 import AVKit
+import AVFoundation
 
 struct NowPlayingView: View {
     @EnvironmentObject private var model: AppModel
@@ -165,6 +166,13 @@ struct NowPlayingView: View {
             ArtworkView(artworkName: track.artworkName, cornerRadius: 26, symbolSize: 26, maxPixelSize: 1000)
                 .aspectRatio(1, contentMode: .fit)
                 .frame(maxWidth: 330)
+                .overlay {
+                    if let animatedURL = AnimatedArtworkResolver.animatedArtworkURL(for: track) {
+                        AnimatedArtworkOverlay(url: animatedURL)
+                            .id("\(track.id)|\(animatedURL.path)")
+                            .transition(.opacity)
+                    }
+                }
                 .shadow(color: Color.black.opacity(0.6), radius: 26, y: 14)
                 .scaleEffect(player.isPlaying ? 1.0 : 0.95)
                 .animation(.spring(response: 0.45, dampingFraction: 0.8), value: player.isPlaying)
@@ -570,6 +578,170 @@ struct NowPlayingView: View {
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Animated cover art
+
+/// Finds a looping animated artwork file in the track's directory.
+/// Order: cover.mp4, cover.mov, then <audioFilename>.mp4 / .mov.
+private enum AnimatedArtworkResolver {
+    static func animatedArtworkURL(for track: Track) -> URL? {
+        let audioURL = LibraryStore.shared.audioURL(for: track)
+        let directory = audioURL.deletingLastPathComponent()
+        let fm = FileManager.default
+
+        var names = ["cover.mp4", "cover.mov"]
+        var bases: [String] = []
+        let originalBase = (track.fileName as NSString).deletingPathExtension
+        if !originalBase.isEmpty { bases.append(originalBase) }
+        let storedBase = audioURL.deletingPathExtension().lastPathComponent
+        if !storedBase.isEmpty, storedBase != originalBase { bases.append(storedBase) }
+        for base in bases {
+            names.append("\(base).mp4")
+            names.append("\(base).mov")
+        }
+
+        for name in names {
+            let url = directory.appendingPathComponent(name)
+            if fm.fileExists(atPath: url.path) { return url }
+        }
+        guard let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        for name in names {
+            let lower = name.lowercased()
+            if let match = entries.first(where: { $0.lastPathComponent.lowercased() == lower }) {
+                return match
+            }
+        }
+        return nil
+    }
+}
+
+/// Crossfades the looping video over the static artwork once it is ready to play.
+/// Stays fully transparent on failure, so the static artwork remains visible.
+private struct AnimatedArtworkOverlay: View {
+    let url: URL
+    @State private var isReady = false
+
+    var body: some View {
+        AnimatedArtworkLayer(url: url, isReady: $isReady)
+            .opacity(isReady ? 1 : 0)
+            .animation(.easeInOut(duration: 0.35), value: isReady)
+            .allowsHitTesting(false)
+    }
+}
+
+private struct AnimatedArtworkLayer: UIViewRepresentable {
+    let url: URL
+    @Binding var isReady: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> PlayerLayerView {
+        let view = PlayerLayerView()
+        view.backgroundColor = .clear
+        context.coordinator.setUp(url: url, in: view) { ready in
+            notifyReady(ready)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerLayerView, context: Context) {
+        if context.coordinator.currentURL != url {
+            context.coordinator.setUp(url: url, in: uiView) { ready in
+                notifyReady(ready)
+            }
+        }
+    }
+
+    static func dismantleUIView(_ uiView: PlayerLayerView, coordinator: Coordinator) {
+        uiView.playerLayer.player = nil
+        coordinator.tearDown()
+    }
+
+    private func notifyReady(_ ready: Bool) {
+        DispatchQueue.main.async {
+            if isReady != ready { isReady = ready }
+        }
+    }
+
+    final class PlayerLayerView: UIView {
+        override class var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    }
+
+    final class Coordinator {
+        private(set) var currentURL: URL?
+        private var player: AVQueuePlayer?
+        private var looper: AVPlayerLooper?
+        private var templateItem: AVPlayerItem?
+        private var statusObservation: NSKeyValueObservation?
+        private var failureObserver: NSObjectProtocol?
+
+        func setUp(url: URL, in view: PlayerLayerView, onReady: @escaping (Bool) -> Void) {
+            tearDown()
+            currentURL = url
+
+            let item = AVPlayerItem(url: url)
+            let queuePlayer = AVQueuePlayer()
+            queuePlayer.isMuted = true
+            queuePlayer.actionAtItemEnd = .advance
+            queuePlayer.automaticallyWaitsToMinimizeStalling = false
+            let looper = AVPlayerLooper(player: queuePlayer, templateItem: item)
+
+            let layer = view.playerLayer
+            layer.player = queuePlayer
+            layer.videoGravity = .resizeAspectFill
+            layer.backgroundColor = UIColor.clear.cgColor
+            layer.cornerRadius = 26
+            layer.cornerCurve = .continuous
+            layer.masksToBounds = true
+
+            player = queuePlayer
+            self.looper = looper
+            templateItem = item
+
+            statusObservation = item.observe(\.status, options: [.new, .initial]) { observed, _ in
+                switch observed.status {
+                case .readyToPlay:
+                    onReady(true)
+                    queuePlayer.play()
+                case .failed:
+                    onReady(false)
+                default:
+                    break
+                }
+            }
+            failureObserver = NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemFailedToPlayToEndTime,
+                object: item,
+                queue: .main
+            ) { _ in
+                onReady(false)
+            }
+        }
+
+        func tearDown() {
+            statusObservation?.invalidate()
+            statusObservation = nil
+            if let failureObserver {
+                NotificationCenter.default.removeObserver(failureObserver)
+            }
+            failureObserver = nil
+            looper?.disableLooping()
+            player?.pause()
+            player?.removeAllItems()
+            player = nil
+            looper = nil
+            templateItem = nil
+            currentURL = nil
+        }
+
+        deinit {
+            tearDown()
+        }
     }
 }
 

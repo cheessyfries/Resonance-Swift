@@ -58,6 +58,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var notificationTokens: [NSObjectProtocol] = []
     private var lastNowPlayingUpdate = 0.0
     private var wasPlayingBeforeInterruption = false
+    private var nowPlayingTrackId: String?
+    private var resolvedArtwork: [String: UIImage] = [:]
+    private var artworkLoadTask: Task<Void, Never>?
 
     private var activeFile: AVAudioFile?
     private var standbyFile: AVAudioFile?
@@ -81,6 +84,7 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     deinit {
+        artworkLoadTask?.cancel()
         displayLink?.invalidate()
         fadeTimer?.invalidate()
         for token in notificationTokens {
@@ -271,39 +275,182 @@ final class PlayerEngine: NSObject, ObservableObject {
         cc.seekBackwardCommand.isEnabled = false
     }
 
+    /// Writes the full Now Playing info set when a track starts or the displayed
+    /// track changes. Always includes the static artwork (cached, or a placeholder
+    /// that is replaced in place once artwork resolution completes).
     private func updateNowPlaying() {
         guard let track = track(withId: currentTrackId) else {
+            nowPlayingTrackId = nil
             MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
             if #available(iOS 13.0, *) {
                 MPNowPlayingInfoCenter.default().playbackState = .stopped
             }
             return
         }
-        var info: [String: Any] = [
+        nowPlayingTrackId = track.id
+        let artwork = resolvedArtwork[track.id] ?? PlayerEngine.placeholderArtwork
+        let info: [String: Any] = [
             MPMediaItemPropertyTitle: track.title,
             MPMediaItemPropertyArtist: track.artist,
             MPMediaItemPropertyAlbumTitle: track.album,
             MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : track.duration,
+            MPMediaItemPropertyArtwork: MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork },
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
         ]
-        if let artwork = artworkProvider(track) {
-            info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork }
-        }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         if #available(iOS 13.0, *) {
             MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
         }
         lastNowPlayingUpdate = currentTime
+        if resolvedArtwork[track.id] == nil {
+            resolveArtwork(for: track)
+        }
     }
 
+    /// Updates play/pause state in place so the existing artwork is kept.
+    private func updateNowPlayingPlaybackState() {
+        guard let track = track(withId: currentTrackId) else {
+            updateNowPlaying()
+            return
+        }
+        if nowPlayingTrackId == track.id,
+           var info = MPNowPlayingInfoCenter.default().nowPlayingInfo {
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
+            info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+            info[MPMediaItemPropertyPlaybackDuration] = duration > 0 ? duration : track.duration
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+            if #available(iOS 13.0, *) {
+                MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+            }
+            lastNowPlayingUpdate = currentTime
+        } else {
+            updateNowPlaying()
+        }
+    }
+
+    /// Periodic progress update. Modifies only elapsed time, duration, rate and
+    /// playback state in the existing dictionary so artwork is never wiped.
     private func updateNowPlayingProgress(_ time: Double) {
         guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = time
         info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        if #available(iOS 13.0, *) {
+            MPNowPlayingInfoCenter.default().playbackState = isPlaying ? .playing : .paused
+        }
+        lastNowPlayingUpdate = time
+    }
+
+    // MARK: Lock Screen artwork resolution
+
+    /// Resolves static artwork in this order: embedded artwork from AVAsset
+    /// common metadata, artwork extracted at import, folder cover image
+    /// (cover.jpg or cover.png), then a clean placeholder image.
+    private func resolveArtwork(for track: Track) {
+        let trackId = track.id
+        let audioURL = resolvedPlaybackURL(for: track).url ?? track.resolvedAudioURL
+        let extracted = artworkProvider(track)
+        artworkLoadTask?.cancel()
+        artworkLoadTask = Task { @MainActor [weak self] in
+            var image: UIImage? = await PlayerEngine.embeddedArtwork(from: audioURL)
+            guard !Task.isCancelled else { return }
+            if image == nil {
+                image = extracted
+            }
+            if image == nil {
+                image = PlayerEngine.folderCoverArtwork(for: audioURL)
+            }
+            guard !Task.isCancelled else { return }
+            let resolved = image ?? PlayerEngine.placeholderArtwork
+            self?.resolvedArtwork[trackId] = resolved
+            guard let self, self.currentTrackId == trackId else { return }
+            self.applyArtwork(resolved)
+        }
+    }
+
+    /// Replaces artwork in the existing Now Playing dictionary without rebuilding it.
+    private func applyArtwork(_ image: UIImage) {
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
+        info[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private static func embeddedArtwork(from url: URL) async -> UIImage? {
+        let asset = AVURLAsset(url: url)
+        guard let metadata = try? await asset.load(.commonMetadata) else { return nil }
+        for item in metadata {
+            let identifier = item.identifier?.rawValue.lowercased() ?? ""
+            let commonKey = item.commonKey?.rawValue.lowercased() ?? ""
+            let isArtwork = identifier == "common/artwork"
+                || identifier.contains("artwork")
+                || identifier.contains("covr")
+                || commonKey == "artwork"
+            guard isArtwork else { continue }
+            if let data = try? await item.load(.dataValue), let image = UIImage(data: data) {
+                return image
+            }
+        }
+        return nil
+    }
+
+    private static func folderCoverArtwork(for audioURL: URL) -> UIImage? {
+        let directory = audioURL.deletingLastPathComponent()
+        let fm = FileManager.default
+        for name in ["cover.jpg", "cover.png"] {
+            let url = directory.appendingPathComponent(name)
+            if fm.fileExists(atPath: url.path), let image = UIImage(contentsOfFile: url.path) {
+                return image
+            }
+        }
+        guard let entries = try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        for name in ["cover.jpg", "cover.png"] {
+            if let match = entries.first(where: { $0.lastPathComponent.lowercased() == name }),
+               let image = UIImage(contentsOfFile: match.path) {
+                return image
+            }
+        }
+        return nil
+    }
+
+    private static let placeholderArtwork: UIImage = makePlaceholderArtwork()
+
+    private static func makePlaceholderArtwork() -> UIImage {
+        let size = CGSize(width: 640, height: 640)
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        format.opaque = true
+        let renderer = UIGraphicsImageRenderer(size: size, format: format)
+        return renderer.image { context in
+            let cg = context.cgContext
+            let colors = [
+                UIColor(red: 0.23, green: 0.25, blue: 0.34, alpha: 1).cgColor,
+                UIColor(red: 0.07, green: 0.08, blue: 0.12, alpha: 1).cgColor
+            ] as CFArray
+            if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                cg.drawLinearGradient(
+                    gradient,
+                    start: .zero,
+                    end: CGPoint(x: size.width, y: size.height),
+                    options: []
+                )
+            }
+            let config = UIImage.SymbolConfiguration(pointSize: 220, weight: .semibold)
+            if let symbol = UIImage(systemName: "music.note", withConfiguration: config)?
+                .withTintColor(UIColor(white: 1, alpha: 0.5), renderingMode: .alwaysOriginal) {
+                let rect = CGRect(
+                    x: (size.width - symbol.size.width) / 2,
+                    y: (size.height - symbol.size.height) / 2,
+                    width: symbol.size.width,
+                    height: symbol.size.height
+                )
+                symbol.draw(in: rect)
+            }
+        }
     }
 
     // MARK: Track lookups and queues
@@ -420,13 +567,13 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         playerNodes[activeDeck].play()
         isPlaying = true
-        updateNowPlaying()
+        updateNowPlayingPlaybackState()
     }
 
     func pause() {
         playerNodes[activeDeck].pause()
         isPlaying = false
-        updateNowPlaying()
+        updateNowPlayingPlaybackState()
     }
 
     private func setCurrentTime(_ value: Double) {
@@ -449,7 +596,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         activeStartTime = Double(startFrame) / max(1, activeFileSampleRate)
         if startFrame >= file.length {
             isPlaying = false
-            updateNowPlaying()
+            updateNowPlayingPlaybackState()
             return
         }
         scheduleFile(file, onNode: activeDeck, startingFrame: startFrame)
@@ -779,7 +926,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             setCurrentTime(duration)
             playerNodes[activeDeck].pause()
             activeNodeScheduled = false
-            updateNowPlaying()
+            updateNowPlayingPlaybackState()
         }
     }
 
