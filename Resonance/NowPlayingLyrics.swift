@@ -251,7 +251,9 @@ struct NowPlayingLyricsArea: View {
         importError = nil
         showEditor = false
         clock.reset(to: player.currentTime)
-        reparse()
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fixed = trimmed.isEmpty ? "" : LyricsParser.normalizeLegacyTtmlSpacing(trimmed)
+        reparse(rawOverride: fixed)
     }
 
     private func openLyricsSearch() {
@@ -267,8 +269,8 @@ struct NowPlayingLyricsArea: View {
             .filter { !$0.isEmpty }
     }
 
-    private func reparse() {
-        guard let raw = rawLyrics, !raw.isEmpty else {
+    private func reparse(rawOverride: String? = nil) {
+        guard let raw = rawOverride ?? rawLyrics, !raw.isEmpty else {
             parsed = ParsedLyrics()
             return
         }
@@ -803,15 +805,15 @@ private struct NowPlayingLyricLineRow: View, Equatable {
         lhs.wordSyncEnabled == rhs.wordSyncEnabled
     }
 
-    private var wordGroups: [LyricWordGroup] { line.wordGroups }
+    private var wordGroups: [LyricWord] { line.wordGroups }
 
     var body: some View {
         Group {
             if !wordGroups.isEmpty {
                 FlowLayout(spacing: 5) {
-                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, group in
-                        LyricWordGroupView(
-                            group: group,
+                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
+                        LyricWordView(
+                            word: word,
                             isActive: isActive,
                             isPast: isPast,
                             time: time,
@@ -833,6 +835,8 @@ private struct NowPlayingLyricLineRow: View, Equatable {
         .animation(.easeOut(duration: 0.22), value: isActive)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.text.isEmpty ? " " : line.text)
     }
 }
 

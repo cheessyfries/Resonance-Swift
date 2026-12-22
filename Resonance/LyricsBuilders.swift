@@ -103,13 +103,14 @@ extension LyricsParser {
                     } else {
                         wEnd = endMs
                     }
-                    var tokenText = wText
-                    while let last = tokenText.last, last.isWhitespace {
-                        tokenText.removeLast()
-                    }
-                    if tokenText.isEmpty { continue }
-                    let span = "<span begin=\"\(formatTtmlClockMs(wStart))\" end=\"\(formatTtmlClockMs(max(wStart, wEnd)))\">\(escapeXml(tokenText))</span>"
-                    spans.append(wIdx < words.count - 1 ? span + " " : span)
+                    // Keep the word-ending space inside the last syllable span of
+                    // each word. No whitespace is placed between span tags.
+                    let hasTrailingSpace = wText.hasSuffix(" ")
+                    let spacer = (wIdx < words.count - 1 && !hasTrailingSpace) ? " " : ""
+                    let spanText = wText + spacer
+                    if spanText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                    let span = "<span begin=\"\(formatTtmlClockMs(wStart))\" end=\"\(formatTtmlClockMs(max(wStart, wEnd)))\">\(escapeXml(spanText))</span>"
+                    spans.append(span)
                 }
                 let joined = spans.joined()
                 if !joined.isEmpty {
@@ -217,23 +218,12 @@ extension LyricsParser {
                 for (wIdx, w) in line.words.enumerated() {
                     let nextWStart: Double? = wIdx + 1 < line.words.count ? line.words[wIdx + 1].startMs : nil
                     let wEnd = w.endMs ?? nextWStart ?? lineEnd
-                    var core = w.text
-                    var leadingSpace = false
-                    var trailingSpace = false
-                    while let first = core.first, first.isWhitespace {
-                        leadingSpace = true
-                        core.removeFirst()
-                    }
-                    while let last = core.last, last.isWhitespace {
-                        trailingSpace = true
-                        core.removeLast()
-                    }
-                    if core.isEmpty { continue }
-                    var piece = ""
-                    if leadingSpace { piece += " " }
-                    piece += "<span begin=\"\(formatTtmlClockMs(w.startMs))\" end=\"\(formatTtmlClockMs(max(w.startMs, wEnd)))\">\(escapeXml(core))</span>"
-                    if trailingSpace { piece += " " }
-                    spans.append(piece)
+                    // Keep any trailing word-ending space from the source inside
+                    // the span text, and put no whitespace between spans.
+                    let spanText = w.text
+                    if spanText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { continue }
+                    let span = "<span begin=\"\(formatTtmlClockMs(w.startMs))\" end=\"\(formatTtmlClockMs(max(w.startMs, wEnd)))\">\(escapeXml(spanText))</span>"
+                    spans.append(span)
                 }
                 pNodes.append("<p begin=\"\(beginAttr)\" end=\"\(endAttr)\">\(spans.joined())</p>")
             } else {

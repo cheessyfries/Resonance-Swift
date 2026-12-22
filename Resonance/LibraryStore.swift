@@ -291,19 +291,30 @@ final class LibraryStore {
     func loadTracks() -> [Track] {
         guard let data = try? Data(contentsOf: libraryURL) else { return [] }
         guard let decoded = try? JSONDecoder().decode([Track].self, from: data) else { return [] }
-        let normalized = decoded.map { Self.normalizedTrack($0) }
+        let pathNormalized = decoded.map { Self.normalizedTrack($0) }
         var migratedCount = 0
-        for (old, new) in zip(decoded, normalized) where old != new {
-            migratedCount += 1
-            if old.audioPath != new.audioPath || old.fileName != new.fileName {
-                NSLog("[LibraryStore] Migrated track path for %@ -> %@", old.id, new.audioPath ?? "nil")
+        var tracks: [Track] = []
+        for (old, pathFixed) in zip(decoded, pathNormalized) {
+            var track = pathFixed
+            if let raw = track.lyricsRaw, LyricsParser.isTtmlText(raw) {
+                let fixed = LyricsParser.normalizeLegacyTtmlSpacing(raw)
+                if fixed != raw {
+                    track.lyricsRaw = fixed
+                }
             }
+            if old != track {
+                migratedCount += 1
+                if old.audioPath != track.audioPath || old.fileName != track.fileName {
+                    NSLog("[LibraryStore] Migrated track path for %@ -> %@", old.id, track.audioPath ?? "nil")
+                }
+            }
+            tracks.append(track)
         }
         if migratedCount > 0 {
-            NSLog("[LibraryStore] Normalized %d track path(s) on load", migratedCount)
-            saveTracks(normalized)
+            NSLog("[LibraryStore] Normalized %d track(s) on load", migratedCount)
+            saveTracks(tracks)
         }
-        return normalized
+        return tracks
     }
 
     func saveTracks(_ tracks: [Track]) {
@@ -423,6 +434,9 @@ final class LibraryStore {
             }
         }
         _ = syncedLyrics
+        if let raw = lyricsRaw, LyricsParser.isTtmlText(raw) {
+            lyricsRaw = LyricsParser.normalizeLegacyTtmlSpacing(raw)
+        }
 
         var artworkName: String?
         if let art = meta.artworkData, !art.isEmpty {

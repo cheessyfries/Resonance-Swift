@@ -352,8 +352,9 @@ final class AppModel: ObservableObject {
     func saveLyrics(trackId: String, lyricsRaw: String, source: LyricsSource, rawLyricFile: String? = nil) {
         guard let idx = tracks.firstIndex(where: { $0.id == trackId }) else { return }
         let trimmed = lyricsRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        tracks[idx].lyricsRaw = trimmed.isEmpty ? nil : trimmed
-        tracks[idx].lyricsSource = trimmed.isEmpty ? nil : source
+        let normalized = trimmed.isEmpty ? "" : LyricsParser.normalizeLegacyTtmlSpacing(trimmed)
+        tracks[idx].lyricsRaw = normalized.isEmpty ? nil : normalized
+        tracks[idx].lyricsSource = normalized.isEmpty ? nil : source
         tracks[idx].lyricsOffsetMs = lyricsOffsetMs
         store.saveTracks(tracks)
         _ = rawLyricFile

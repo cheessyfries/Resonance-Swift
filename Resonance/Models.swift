@@ -61,24 +61,65 @@ func storedRelativePath(for url: URL) -> String {
 
 // MARK: - Lyrics models
 
-struct LyricWord: Hashable {
+/// One timed syllable. `endsWord` is true when the span text ended with a
+/// space inside the span, or when this is the last syllable on its line.
+struct LyricSyllable: Hashable, Codable {
     var text: String
     var startTime: Double
     var endTime: Double?
-    /// True when the source has word-separating whitespace after this token.
-    /// Defaults to true so older and non-TTML sources keep normal word spacing.
-    var hasTrailingSpace: Bool = true
+    var endsWord: Bool = true
+
+    private enum CodingKeys: String, CodingKey {
+        case text, startTime, endTime, endsWord
+        /// Older saved lyrics used `hasTrailingSpace`. Keep decoding it.
+        case hasTrailingSpace
+    }
+
+    init(text: String, startTime: Double, endTime: Double?, endsWord: Bool = true) {
+        self.text = text
+        self.startTime = startTime
+        self.endTime = endTime
+        self.endsWord = endsWord
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        startTime = try c.decodeIfPresent(Double.self, forKey: .startTime) ?? 0
+        endTime = try c.decodeIfPresent(Double.self, forKey: .endTime)
+        if let endsWord = try c.decodeIfPresent(Bool.self, forKey: .endsWord) {
+            self.endsWord = endsWord
+        } else if let legacy = try c.decodeIfPresent(Bool.self, forKey: .hasTrailingSpace) {
+            self.endsWord = legacy
+        } else {
+            self.endsWord = true
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(text, forKey: .text)
+        try c.encode(startTime, forKey: .startTime)
+        try c.encodeIfPresent(endTime, forKey: .endTime)
+        try c.encode(endsWord, forKey: .endsWord)
+    }
 }
 
-struct LyricWordGroup: Hashable {
-    var syllables: [LyricWord]
+/// A word made of one or more syllables. Syllables are drawn as one Text value,
+/// so there is no gap and kerning stays native inside the word.
+struct LyricWord: Hashable {
+    var syllables: [LyricSyllable]
 
     var text: String {
         syllables.map(\.text).joined()
     }
 
-    var hasTrailingSpace: Bool {
-        syllables.last?.hasTrailingSpace ?? false
+    var startTime: Double {
+        syllables.first?.startTime ?? 0
+    }
+
+    var endTime: Double? {
+        syllables.last?.endTime
     }
 }
 
@@ -86,45 +127,41 @@ struct LyricLine: Hashable {
     var text: String
     var startTime: Double
     var endTime: Double?
-    var words: [LyricWord]?
+    var words: [LyricSyllable]?
     var stanzaBreakBefore: Bool = false
     var isBackground: Bool = false
 }
 
 extension LyricLine {
-    /// Groups consecutive syllables that belong to the same word.
-    /// A syllable with `hasTrailingSpace == true` ends its word group.
-    var wordGroups: [LyricWordGroup] {
-        guard let words, !words.isEmpty else { return [] }
-        var groups: [LyricWordGroup] = []
-        var current: [LyricWord] = []
-        for word in words {
-            current.append(word)
-            if word.hasTrailingSpace {
-                groups.append(LyricWordGroup(syllables: current))
+    /// Groups consecutive syllables into words. A syllable with `endsWord == true`
+    /// closes the current word. Any trailing syllables close at the line end.
+    var wordGroups: [LyricWord] {
+        (words ?? []).lyricWords
+    }
+}
+
+extension Array where Element == LyricSyllable {
+    /// Groups consecutive syllables into words using `endsWord`.
+    var lyricWords: [LyricWord] {
+        guard !isEmpty else { return [] }
+        var groups: [LyricWord] = []
+        var current: [LyricSyllable] = []
+        for syllable in self {
+            current.append(syllable)
+            if syllable.endsWord {
+                groups.append(LyricWord(syllables: current))
                 current = []
             }
         }
         if !current.isEmpty {
-            groups.append(LyricWordGroup(syllables: current))
+            groups.append(LyricWord(syllables: current))
         }
         return groups
     }
-}
 
-extension Array where Element == LyricWord {
-    /// Joins syllable text and inserts a space only after tokens with recorded trailing whitespace.
+    /// Joins words with single spaces and syllables inside a word with no space.
     var joinedLyricText: String {
-        var result = ""
-        for (index, word) in enumerated() {
-            result += word.text
-            if word.hasTrailingSpace && index < count - 1 {
-                if !(result.last?.isWhitespace ?? false) {
-                    result += " "
-                }
-            }
-        }
-        return result
+        lyricWords.map(\.text).joined(separator: " ")
     }
 }
 

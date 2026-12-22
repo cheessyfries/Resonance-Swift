@@ -59,38 +59,41 @@ struct FlowLayout: Layout {
     }
 }
 
-// MARK: - Word group rendering
+// MARK: - Word rendering
 
-/// Draws one word group: all syllables of a word stay together with zero spacing.
-/// Each syllable keeps its own start and end time for karaoke highlighting.
-struct LyricWordGroupView: View {
-    let group: LyricWordGroup
+/// Draws one word by concatenating its syllable Text values. Text addition keeps
+/// native kerning and zero gap between syllables. Each syllable keeps its own
+/// start and end time for karaoke highlighting.
+struct LyricWordView: View {
+    let word: LyricWord
     let isActive: Bool
     let isPast: Bool
     let time: Double
     let wordSyncEnabled: Bool
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 0) {
-            ForEach(Array(group.syllables.enumerated()), id: \.offset) { _, syllable in
-                syllableView(syllable)
-            }
-        }
-        .fixedSize(horizontal: true, vertical: false)
+        wordText
+            .fixedSize(horizontal: true, vertical: false)
     }
 
-    @ViewBuilder
-    private func syllableView(_ word: LyricWord) -> some View {
+    private var wordText: Text {
+        word.syllables.reduce(Text("")) { partial, syllable in
+            partial + syllableText(syllable)
+        }
+    }
+
+    private func syllableText(_ syllable: LyricSyllable) -> Text {
         if isActive && wordSyncEnabled {
-            let start = word.startTime
+            let start = syllable.startTime
             let floorEnd = start + 0.05
-            let end = Swift.max(word.endTime ?? floorEnd, floorEnd)
+            let end = Swift.max(syllable.endTime ?? floorEnd, floorEnd)
             let progress = min(1, max(0, (time - start) / max(0.05, end - start)))
-            Text(word.text)
+            return Text(syllable.text)
                 .foregroundStyle(wordGradient(progress: progress, started: time >= start))
         } else {
-            Text(word.text)
-                .foregroundStyle(isActive ? Color.white : (isPast ? Color.white.opacity(0.56) : Color.white.opacity(0.30)))
+            let color = isActive ? Color.white : (isPast ? Color.white.opacity(0.56) : Color.white.opacity(0.30))
+            return Text(syllable.text)
+                .foregroundStyle(color)
         }
     }
 
@@ -134,7 +137,7 @@ struct LyricsView: View {
     private var syncedLines: [LyricLine] { parsed.syncedLyrics ?? [] }
     private var parseKey: String {
         let raw = rawLyrics ?? ""
-        return "\(trackId ?? "none")|\(raw.count)|\(raw.prefix(80))"
+        return "\(trackId ?? "none")|\(raw)"
     }
 
     var body: some View {
@@ -459,6 +462,7 @@ struct LyricsView: View {
         }
         model.saveLyrics(trackId: id, lyricsRaw: text, source: source)
         showEditor = false
+        reparse()
     }
 
     // MARK: Import lyrics file
@@ -910,15 +914,15 @@ private struct LyricLineRow: View, Equatable {
         lhs.wordSyncEnabled == rhs.wordSyncEnabled
     }
 
-    private var wordGroups: [LyricWordGroup] { line.wordGroups }
+    private var wordGroups: [LyricWord] { line.wordGroups }
 
     var body: some View {
         Group {
             if !wordGroups.isEmpty {
                 FlowLayout(spacing: 5) {
-                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, group in
-                        LyricWordGroupView(
-                            group: group,
+                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
+                        LyricWordView(
+                            word: word,
                             isActive: isActive,
                             isPast: isPast,
                             time: time,
@@ -940,6 +944,8 @@ private struct LyricLineRow: View, Equatable {
         .animation(.easeOut(duration: 0.22), value: isActive)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.text.isEmpty ? " " : line.text)
     }
 }
 
