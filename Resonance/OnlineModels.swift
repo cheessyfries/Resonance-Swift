@@ -5,6 +5,7 @@ import Foundation
 enum OnlineSource: String, Codable {
     case betterlyrics
     case paxsenix
+    case monochrome
     case lrclib
 }
 
@@ -26,11 +27,14 @@ struct OnlineCandidate: Identifiable, Hashable {
     let score: Int
     let inlineTtml: String?
     let inlineLrcOrPlain: String?
+    /// Extra badge text, for example "Apple / TTML" for Monochrome Apple TTML results.
+    var ttmlBadge: String? = nil
 
     var sourceLabel: String {
         switch source {
         case .betterlyrics: return "BetterLyrics"
         case .paxsenix: return "Paxsenix"
+        case .monochrome: return "Monochrome"
         case .lrclib: return "LRCLIB"
         }
     }

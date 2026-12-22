@@ -283,8 +283,8 @@ struct NowPlayingLyricsArea: View {
 
 // MARK: - Online lyrics search sheet
 
-/// Interactive search sheet shown inside Now Playing. It lists results from Paxsenix,
-/// BetterLyrics and LRCLIB, then applies a tapped result and closes.
+/// Interactive search sheet shown inside Now Playing. It lists results from Monochrome,
+/// Paxsenix, BetterLyrics and LRCLIB, then applies a tapped result and closes.
 private struct NowPlayingLyricsSearchSheet: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
@@ -418,7 +418,7 @@ private struct NowPlayingLyricsSearchSheet: View {
             VStack(spacing: 12) {
                 Spacer()
                 ProgressView().tint(.white)
-                Text("Searching Paxsenix, BetterLyrics & LRCLIB…")
+                Text("Searching Monochrome, Paxsenix, BetterLyrics & LRCLIB…")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.65))
                     .multilineTextAlignment(.center)
@@ -498,7 +498,12 @@ private struct NowPlayingLyricsSearchSheet: View {
                     HStack(spacing: 5) {
                         PillBadge(text: c.sourceLabel, color: sourceColor(c.source))
                         PillBadge(text: c.formatLabel, color: .white)
-                        if c.isSynced {
+                        if let ttmlBadge = c.ttmlBadge {
+                            PillBadge(text: ttmlBadge, color: .pink)
+                        }
+                        if c.hasWordSync {
+                            PillBadge(text: "Word-Synced", color: .purple)
+                        } else if c.isSynced {
                             PillBadge(text: "Synced", color: .green)
                         }
                         if c.isExplicitCandidate {
@@ -540,6 +545,7 @@ private struct NowPlayingLyricsSearchSheet: View {
         switch source {
         case .paxsenix: return .orange
         case .betterlyrics: return .cyan
+        case .monochrome: return .purple
         case .lrclib: return .green
         }
     }

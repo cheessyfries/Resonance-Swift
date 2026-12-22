@@ -331,7 +331,7 @@ struct LyricsView: View {
             Spacer()
             if model.isSearchingLyrics {
                 ProgressView().tint(.white)
-                Text(model.onlineStatusMessage ?? "Searching Paxsenix, BetterLyrics & LRCLIB…")
+                Text(model.onlineStatusMessage ?? "Searching Monochrome, Paxsenix, BetterLyrics & LRCLIB…")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.65))
                     .multilineTextAlignment(.center)
@@ -343,7 +343,7 @@ struct LyricsView: View {
                 Text("No lyrics for this song")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundStyle(.white)
-                Text(model.onlineStatusMessage ?? "Search online for word-synced TTML from Paxsenix and BetterLyrics (LRCLIB fallback), import an .lrc or .ttml file, or paste lyrics manually.")
+                Text(model.onlineStatusMessage ?? "Search online for word-synced TTML from Monochrome, Paxsenix and BetterLyrics (LRCLIB fallback), import an .lrc or .ttml file, or paste lyrics manually.")
                     .font(.system(size: 13.5))
                     .foregroundStyle(.white.opacity(0.55))
                     .multilineTextAlignment(.center)
@@ -591,7 +591,7 @@ struct LyricsSearchSheet: View {
                 ScrollView {
                     LazyVStack(spacing: 8) {
                         if matches.isEmpty && !model.isSearchingLyrics {
-                            Text("Search pulls word-synced TTML from Paxsenix and BetterLyrics, with LRCLIB as fallback. Explicit word-synced TTML results are prioritized.")
+                            Text("Search pulls word-synced TTML from Monochrome, Paxsenix and BetterLyrics, with LRCLIB as fallback. Explicit word-synced TTML results are prioritized.")
                                 .font(.system(size: 13))
                                 .foregroundStyle(.white.opacity(0.5))
                                 .multilineTextAlignment(.center)
@@ -646,6 +646,14 @@ struct LyricsSearchSheet: View {
                     HStack(spacing: 5) {
                         PillBadge(text: c.sourceLabel, color: sourceColor(c.source))
                         PillBadge(text: c.formatLabel, color: .white)
+                        if let ttmlBadge = c.ttmlBadge {
+                            PillBadge(text: ttmlBadge, color: .pink)
+                        }
+                        if c.hasWordSync {
+                            PillBadge(text: "Word-Synced", color: .purple)
+                        } else if c.isSynced {
+                            PillBadge(text: "Synced", color: .green)
+                        }
                         PillBadge(text: c.matchLabel, color: .white)
                         if c.isExplicitCandidate {
                             PillBadge(text: "Explicit", color: .pink)
@@ -685,6 +693,7 @@ struct LyricsSearchSheet: View {
         switch source {
         case .paxsenix: return .orange
         case .betterlyrics: return .cyan
+        case .monochrome: return .purple
         case .lrclib: return .green
         }
     }

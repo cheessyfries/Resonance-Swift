@@ -7,7 +7,7 @@ extension OnlineLyricsAPI {
     static func candidateRankTier(_ c: OnlineCandidate) -> Int {
         let isCleaned = c.trackExplicitness == "cleaned"
         let isExplicit = c.isExplicit || c.trackExplicitness == "explicit"
-        let isAppleTtmlSource = c.source == .paxsenix || c.source == .betterlyrics
+        let isAppleTtmlSource = c.source == .paxsenix || c.source == .betterlyrics || c.source == .monochrome
 
         if isAppleTtmlSource {
             if isCleaned {
@@ -40,7 +40,12 @@ extension OnlineLyricsAPI {
         if b.score != a.score { return (b.score - a.score) < 0 }
 
         let sourceOrder: (OnlineSource) -> Int = { s in
-            s == .paxsenix ? 2 : (s == .betterlyrics ? 1 : 0)
+            switch s {
+            case .paxsenix: return 3
+            case .betterlyrics: return 2
+            case .monochrome: return 1
+            case .lrclib: return 0
+            }
         }
         let srcDiff = sourceOrder(b.source) - sourceOrder(a.source)
         if srcDiff != 0 { return srcDiff < 0 }
@@ -69,7 +74,7 @@ extension OnlineLyricsAPI {
         let allowInstrumental = regexGroups(#"\binstrumental\b"#, in: title, options: [.caseInsensitive]).first != nil
             || regexGroups(#"\binstrumental\b"#, in: customQuery ?? "", options: [.caseInsensitive]).first != nil
 
-        onStatus?("Searching Paxsenix, BetterLyrics & LRCLIB...")
+        onStatus?("Searching Monochrome, Paxsenix, BetterLyrics & LRCLIB...")
 
         let failureTracker = OnlineFailureTracker()
         var itunesTracks = await resolveAppleMusicTracks(
@@ -97,8 +102,9 @@ extension OnlineLyricsAPI {
 
         async let paxTask = queryPaxsenixTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
         async let blTask = queryBetterLyricsTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
+        async let monochromeTask = queryMonochromeLyrics(cleanTitle: cleanTitle, cleanArtist: cleanArtist, album: album, durationSec: durationSec, isManualQuery: isManualQuery, failureTracker: failureTracker)
         async let lrclibTask = queryLrclibBackup(cleanTitle: cleanTitle, cleanArtist: cleanArtist, durationSec: durationSec, customQuery: customQuery, failureTracker: failureTracker)
-        let (paxCandidates, blCandidates, lrclibCandidates) = await (paxTask, blTask, lrclibTask)
+        let (paxCandidates, blCandidates, monochromeCandidates, lrclibCandidates) = await (paxTask, blTask, monochromeTask, lrclibTask)
 
         func passesStrictGate(_ m: OnlineCandidate) -> Bool {
             if !allowInstrumental && isInstrumentalTitle(m.title) { return false }
@@ -115,14 +121,16 @@ extension OnlineLyricsAPI {
 
         let paxsenixMatches = paxCandidates.filter(passesStrictGate)
         let betterLyricsMatches = blCandidates.filter(passesStrictGate)
+        let monochromeMatches = monochromeCandidates.filter(passesStrictGate)
         let lrclibMatches = lrclibCandidates.filter(passesStrictGate)
 
-        let appleMatches = (paxsenixMatches + betterLyricsMatches).sorted(by: compareCandidates)
+        let appleMatches = (paxsenixMatches + betterLyricsMatches + monochromeMatches).sorted(by: compareCandidates)
         let sortedLrclibMatches = lrclibMatches.sorted(by: compareCandidates)
         let allMatches = deduplicateCandidates(appleMatches + sortedLrclibMatches)
 
         let paxCount = allMatches.filter { $0.source == .paxsenix }.count
         let blCount = allMatches.filter { $0.source == .betterlyrics }.count
+        let monoCount = allMatches.filter { $0.source == .monochrome }.count
         let lrclibCount = allMatches.filter { $0.source == .lrclib }.count
         let topCandidate = allMatches.first
 
@@ -140,13 +148,13 @@ extension OnlineLyricsAPI {
         _ = forceRefresh
 
         let failed = failureTracker.failedSources
-        let allSourcesFailed = (failed.contains("Paxsenix") && failed.contains("BetterLyrics") && failed.contains("LRCLIB"))
-            || (failed.contains("iTunes") && failed.contains("LRCLIB"))
+        let allSourcesFailed = (failed.contains("Paxsenix") && failed.contains("BetterLyrics") && failed.contains("Monochrome") && failed.contains("LRCLIB"))
+            || (failed.contains("iTunes") && failed.contains("Monochrome") && failed.contains("LRCLIB"))
 
         let summary: String
         let status: String
         if !allMatches.isEmpty {
-            var s = "Paxsenix: \(paxCount) • BetterLyrics: \(blCount) • LRCLIB: \(lrclibCount)"
+            var s = "Paxsenix: \(paxCount) • BetterLyrics: \(blCount) • Monochrome: \(monoCount) • LRCLIB: \(lrclibCount)"
             if let top = topCandidate {
                 s += " (Top: \(top.sourceLabel) - \(topFormat))"
             }
@@ -247,6 +255,7 @@ extension OnlineLyricsAPI {
         switch candidate.source {
         case .paxsenix: sourceLabel = "Apple Music TTML (Paxsenix)"
         case .betterlyrics: sourceLabel = "Apple Music TTML (BetterLyrics)"
+        case .monochrome: sourceLabel = "Monochrome TTML"
         case .lrclib: sourceLabel = (parsed.syncedLyrics?.isEmpty == false) ? "LRCLIB synced lyrics" : "LRCLIB plain lyrics"
         }
 
