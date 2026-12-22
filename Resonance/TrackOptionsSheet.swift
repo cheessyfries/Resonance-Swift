@@ -39,7 +39,6 @@ struct TrackOptionsSheet: View {
                     optionRow(icon: "play.fill", title: "Play Now", tint: .white) {
                         let queue = target.queueIds ?? [track.id]
                         model.playbackOriginAlbum = target.originAlbum
-                        model.openNowPlaying()
                         player.play(trackId: track.id, queueIds: queue, autoplay: true)
                         dismiss()
                     }
@@ -48,7 +47,6 @@ struct TrackOptionsSheet: View {
                         if player.currentTrackId == nil {
                             let queue = target.queueIds ?? [track.id]
                             model.playbackOriginAlbum = target.originAlbum
-                            model.openNowPlaying()
                             player.play(trackId: track.id, queueIds: queue, autoplay: true)
                         } else {
                             player.queuePlayNext(track.id)
@@ -63,6 +61,13 @@ struct TrackOptionsSheet: View {
                     ) {
                         model.toggleFavorite(trackId: track.id)
                         dismiss()
+                    }
+
+                    if model.canGoToAlbum(track: track) {
+                        optionRow(icon: "square.stack", title: "Go to Album", tint: .white) {
+                            dismiss()
+                            model.goToAlbum(trackId: track.id)
+                        }
                     }
 
                     optionRow(icon: "text.badge.xmark", title: "Clear Saved Lyrics", tint: .white) {

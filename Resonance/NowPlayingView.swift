@@ -49,6 +49,14 @@ struct NowPlayingView: View {
                 .presentationCornerRadius(30)
                 .presentationBackground(.ultraThinMaterial)
         }
+        .sheet(item: $model.optionsTarget) { target in
+            TrackOptionsSheet(target: target)
+                .environmentObject(model)
+                .environmentObject(player)
+                .presentationDetents([.height(500)])
+                .presentationDragIndicator(.visible)
+                .presentationBackground(.ultraThinMaterial)
+        }
     }
 
     // MARK: Lyrics file import
@@ -202,6 +210,9 @@ struct NowPlayingView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 12)
                 .padding(.bottom, 6)
+            lyricsOffsetBar
+                .padding(.horizontal, 20)
+                .padding(.bottom, 8)
             NowPlayingLyricsArea(
                 track: track,
                 importError: $lyricsImportError,
@@ -270,8 +281,82 @@ struct NowPlayingView: View {
                 AirPlayButton()
                     .frame(width: 38, height: 38)
                     .background(Circle().fill(Color.white.opacity(player.isAirPlayActive ? 0.2 : 0.07)))
+                optionsButton
             }
         }
+    }
+
+    private var optionsButton: some View {
+        Button {
+            if let track = model.currentTrack {
+                model.openOptions(track: track, queueIds: nil, originAlbum: model.playbackOriginAlbum)
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color.white.opacity(0.07)))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Track options")
+    }
+
+    private var lyricsOffsetBar: some View {
+        HStack(spacing: 8) {
+            Text("LYRICS SYNC")
+                .font(.system(size: 10, weight: .bold))
+                .tracking(1.1)
+                .foregroundStyle(.white.opacity(0.45))
+            Spacer(minLength: 4)
+            Button {
+                model.changeLyricsOffset(model.lyricsOffsetMs - 100)
+            } label: {
+                offsetChipLabel("−0.1s")
+            }
+            .buttonStyle(.plain)
+            .disabled(model.lyricsOffsetMs <= -5000)
+            .opacity(model.lyricsOffsetMs <= -5000 ? 0.4 : 1)
+            .accessibilityLabel("Lyrics sync 0.1 seconds earlier")
+
+            Button {
+                model.changeLyricsOffset(0)
+            } label: {
+                Text(formatOffset(model.lyricsOffsetMs))
+                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.accentColor)
+                    .frame(minWidth: 54)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.white.opacity(0.07)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Lyrics sync offset")
+            .accessibilityValue(formatOffset(model.lyricsOffsetMs))
+            .accessibilityHint("Tap to reset to zero")
+
+            Button {
+                model.changeLyricsOffset(model.lyricsOffsetMs + 100)
+            } label: {
+                offsetChipLabel("+0.1s")
+            }
+            .buttonStyle(.plain)
+            .disabled(model.lyricsOffsetMs >= 5000)
+            .opacity(model.lyricsOffsetMs >= 5000 ? 0.4 : 1)
+            .accessibilityLabel("Lyrics sync 0.1 seconds later")
+        }
+    }
+
+    private func offsetChipLabel(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 11.5, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .foregroundStyle(.white.opacity(0.8))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color.white.opacity(0.09)))
     }
 
     private var equalizerButton: some View {

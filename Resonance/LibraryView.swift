@@ -1,10 +1,26 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Album grouping key shared by the album grid, album detail and Go to Album.
+func albumKey(for track: Track) -> String {
+    "\(track.album.lowercased())::\((track.albumArtist ?? track.artist).lowercased())"
+}
+
+/// Returns the album key for a track when it belongs to a real album in the library.
+/// Tracks without an album (or with only the fallback album name) return nil.
+func albumGroupKey(for track: Track, in tracks: [Track]) -> String? {
+    let albumName = track.album.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !albumName.isEmpty, albumName.caseInsensitiveCompare("Single / Unknown Album") != .orderedSame else {
+        return nil
+    }
+    let key = albumKey(for: track)
+    return tracks.contains { albumKey(for: $0) == key } ? key : nil
+}
+
 func buildAlbumGroups(_ tracks: [Track]) -> [AlbumGroup] {
     var groups: [String: [Track]] = [:]
     for t in tracks {
-        let key = "\(t.album.lowercased())::\((t.albumArtist ?? t.artist).lowercased())"
+        let key = albumKey(for: t)
         groups[key, default: []].append(t)
     }
     return groups.map { key, list -> AlbumGroup in
@@ -55,10 +71,17 @@ struct LibraryView: View {
     @State private var query = ""
     @State private var showFilePicker = false
     @State private var showFolderPicker = false
-    @State private var selectedAlbum: AlbumGroup?
     @State private var rackPosition: String?
 
     private var albums: [AlbumGroup] { buildAlbumGroups(model.tracks) }
+
+    /// Album detail sheet driven by AppModel so Go to Album can open it from any tab.
+    private var selectedAlbumBinding: Binding<AlbumGroup?> {
+        Binding(
+            get: { albums.first(where: { $0.key == model.selectedAlbumKey }) },
+            set: { model.selectedAlbumKey = $0?.key }
+        )
+    }
 
     private var recentTracks: [Track] {
         Array(model.tracks
@@ -153,7 +176,7 @@ struct LibraryView: View {
             }
             .ignoresSafeArea()
         }
-        .sheet(item: $selectedAlbum) { album in
+        .sheet(item: selectedAlbumBinding) { album in
             AlbumDetailView(albumKey: album.key)
                 .environmentObject(model)
                 .environmentObject(player)
@@ -250,7 +273,7 @@ struct LibraryView: View {
                 LazyHStack(alignment: .top, spacing: 14) {
                     ForEach(albums) { album in
                         Button {
-                            selectedAlbum = album
+                            model.selectedAlbumKey = album.key
                         } label: {
                             AlbumCard(album: album)
                         }

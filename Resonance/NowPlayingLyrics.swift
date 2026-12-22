@@ -763,7 +763,7 @@ private struct NowPlayingSyncedLyricsView: View {
     }
 
     private func lyricTime(at date: Date) -> Double {
-        max(0, clock.time(at: date) - offsetSeconds)
+        max(0, clock.time(at: date) + offsetSeconds)
     }
 
     private func handleTap(line: LyricLine, index: Int, proxy: ScrollViewProxy) {
@@ -771,7 +771,7 @@ private struct NowPlayingSyncedLyricsView: View {
         generator.prepare()
         generator.impactOccurred()
 
-        let desired = max(0, line.startTime + offsetSeconds)
+        let desired = max(0, line.startTime - offsetSeconds)
         let upper = player.duration > 0 ? player.duration : desired
         let target = min(desired, upper)
         clock.reset(to: target)

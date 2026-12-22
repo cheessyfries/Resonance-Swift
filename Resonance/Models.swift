@@ -306,9 +306,8 @@ func formatTime(_ seconds: Double) -> String {
     return String(format: "%d:%02d", mins, secs)
 }
 
-/// Formats a lyrics sync offset in milliseconds, e.g. "+0.3s" or "0.0s".
+/// Formats a lyrics sync offset in milliseconds with one decimal and a sign, e.g. "+0.3s", "-0.3s" or "+0.0s".
 func formatOffset(_ ms: Int) -> String {
-    if ms == 0 { return "0.0s" }
     let secs = Double(ms) / 1000.0
-    return String(format: "%@%.1fs", ms > 0 ? "+" : "", secs)
+    return String(format: "%+.1fs", secs)
 }

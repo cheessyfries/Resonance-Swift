@@ -83,7 +83,7 @@ final class AppModel: ObservableObject {
             let queue = tracks.sorted { $0.addedAt > $1.addedAt }.map { $0.id }
             player.restore(trackId: last, queueIds: queue, shuffle: prefs.shuffle)
             if let restored = tracks.first(where: { $0.id == last }) {
-                lyricsOffsetMs = restored.lyricsOffsetMs ?? prefs.lyricsOffsetMs
+                lyricsOffsetMs = restored.lyricsOffsetMs ?? 0
             }
         }
 
@@ -131,12 +131,33 @@ final class AppModel: ObservableObject {
 
     func playFromList(track: Track, queueIds: [String]?, originAlbum: AlbumGroup? = nil) {
         playbackOriginAlbum = originAlbum
-        openNowPlaying()
         if track.id == player.currentTrackId {
             if !player.isPlaying { player.togglePlay() }
             return
         }
         player.play(trackId: track.id, queueIds: queueIds, autoplay: true)
+    }
+
+    /// Navigates to the track's album detail in the Library tab.
+    /// Closes Now Playing and any options sheet first so the album sheet can present.
+    func goToAlbum(trackId: String) {
+        guard let track = tracks.first(where: { $0.id == trackId }) else { return }
+        guard let key = albumGroupKey(for: track, in: tracks) else { return }
+        let wasShowingNowPlaying = showingNowPlaying
+        optionsTarget = nil
+        showingNowPlaying = false
+        activeTab = .library
+        // Wait for the options sheet and Now Playing cover to dismiss before presenting the album sheet.
+        let delay: TimeInterval = wasShowingNowPlaying ? 0.75 : 0.45
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            guard self.tracks.contains(where: { albumKey(for: $0) == key }) else { return }
+            self.selectedAlbumKey = key
+        }
+    }
+
+    func canGoToAlbum(track: Track) -> Bool {
+        albumGroupKey(for: track, in: tracks) != nil
     }
 
     func openNowPlaying() {
@@ -497,7 +518,7 @@ final class AppModel: ObservableObject {
     }
 
     func changeLyricsOffset(_ ms: Int) {
-        let clamped = max(-10000, min(10000, ms))
+        let clamped = max(-5000, min(5000, ms))
         lyricsOffsetMs = clamped
         prefs.lyricsOffsetMs = clamped
         savePrefs()

@@ -34,15 +34,24 @@ struct RootView: View {
         .fullScreenCover(isPresented: $model.showingNowPlaying) {
             nowPlayingCover
         }
-        .sheet(item: $model.optionsTarget) { target in
+        .sheet(item: optionsSheetItem) { target in
             TrackOptionsSheet(target: target)
                 .environmentObject(model)
                 .environmentObject(player)
-                .presentationDetents([.height(430)])
+                .presentationDetents([.height(500)])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.ultraThinMaterial)
         }
         .animation(.easeInOut(duration: 0.2), value: model.optionsTarget?.id)
+    }
+
+    /// While Now Playing is open, its own view presents the options sheet so the
+    /// sheet is not blocked by the full screen cover.
+    private var optionsSheetItem: Binding<OptionsTarget?> {
+        Binding(
+            get: { model.showingNowPlaying ? nil : model.optionsTarget },
+            set: { model.optionsTarget = $0 }
+        )
     }
 
     @ViewBuilder
