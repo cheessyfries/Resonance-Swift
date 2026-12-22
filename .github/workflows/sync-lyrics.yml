@@ -32,6 +32,6 @@ jobs:
           git add Resonance/Models.swift Resonance/LibraryView.swift Resonance/AppModel.swift Resonance/TrackOptionsSheet.swift Resonance/RootView.swift Resonance/NowPlayingLyrics.swift Resonance/NowPlayingView.swift Resonance/LyricsView.swift
           git commit -m 'Remove auto-open Now Playing, add track options with Go to Album, and add lyrics sync offset controls' -m 'Row taps play without opening Now Playing. Now Playing and song rows share a track options sheet with Go to Album. Lyrics offset is adjustable in 0.1s steps with per-track persistence.
 
-🤖 Generated with Freebuff
-Co-Authored-By: Freebuff <noreply@freebuff.com>'
+          🤖 Generated with Freebuff
+          Co-Authored-By: Freebuff <noreply@freebuff.com>'
           git push origin main
