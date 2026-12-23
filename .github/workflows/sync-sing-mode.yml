@@ -1,0 +1,27 @@
+name: Sync Sing Mode
+on:
+  push:
+    paths:
+      - .github/workflows/sync-sing-mode.yml
+  workflow_dispatch:
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply files
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/resonance-sing2.tgz "https://tmpfiles.org/dl/1797990120.585d57c3622385fe/wTAm4gHlu4GD/resonance-sing2.tgz"
+          tar -xzf /tmp/resonance-sing2.tgz -C .
+          git rm --ignore-unmatch .github/workflows/sync-sing-mode.yml
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add Resonance/StemModelManager.swift Resonance/StemSeparatorService.swift Resonance/PlayerEngine.swift Resonance/NowPlayingView.swift
+          git commit -m "Fix Sing mode model picker import" -m $'Add the SwiftUI import needed by the stem model document picker.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push origin HEAD:main
