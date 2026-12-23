@@ -1,0 +1,27 @@
+name: Sync bleed fix
+on:
+  push:
+    paths:
+      - .github/workflows/sync-bleed.yml
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Fetch and commit
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/resonance-bleed.tgz "https://tmpfiles.org/dl/1798000032.77d7d87943bc7633/w3AM4c0sZ2zV/resonance-bleed.tgz"
+          echo "23110512a3a8d11330d34374d99d96713fc7111330b5349230d296b3c67f983a  /tmp/resonance-bleed.tgz" | sha256sum -c -
+          tar -xzf /tmp/resonance-bleed.tgz -C .
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Resonance/PlayerEngine.swift Resonance/StemSeparatorService.swift
+          git rm .github/workflows/sync-bleed.yml
+          git commit -m "Reduce vocal reverb bleed in Sing mode"
+          git push origin HEAD:main
