@@ -161,12 +161,6 @@ struct NowPlayingView: View {
                 }
             } catch is CancellationError {
                 return
-            } catch let error as StemModelError {
-                if case .noDownloadURL = error {
-                    singMessage = "No vocal model download URL is set. Import an HTDemucs model to use Sing mode."
-                } else if !Task.isCancelled {
-                    singMessage = error.localizedDescription
-                }
             } catch {
                 if !Task.isCancelled {
                     singMessage = error.localizedDescription
@@ -233,9 +227,7 @@ struct NowPlayingView: View {
             SingMessagePill(
                 message: message,
                 onImport: { isShowingStemModelImporter = true },
-                onRetry: StemModelManager.shared.hasConfiguredDownloadURL
-                    ? { startSingPreparationForCurrentTrack() }
-                    : nil
+                onRetry: { startSingPreparationForCurrentTrack() }
             )
         }
     }

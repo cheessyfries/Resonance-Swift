@@ -2,7 +2,6 @@ import Foundation
 import SwiftUI
 import Combine
 import CoreML
-import Compression
 import UIKit
 import UniformTypeIdentifiers
 
@@ -15,51 +14,72 @@ enum StemModelState: Equatable {
 }
 
 enum StemModelError: LocalizedError {
-    case noDownloadURL
     case downloadFailed(String)
-    case archiveInvalid
+    case httpStatus(Int, String)
     case modelNotFound
     case compilationFailed(String)
     case unsupportedFile
 
     var errorDescription: String? {
         switch self {
-        case .noDownloadURL:
-            return "No vocal model download URL is set."
         case .downloadFailed(let message):
             return "Could not download the vocal model: \(message)"
-        case .archiveInvalid:
-            return "The vocal model archive is not valid."
+        case .httpStatus(let code, let file):
+            return "Hugging Face returned HTTP \(code) while downloading \(file)."
         case .modelNotFound:
-            return "No HTDemucs model was found in the archive."
+            return "No HTDemucs model was found."
         case .compilationFailed(let message):
             return "Could not compile the vocal model: \(message)"
         case .unsupportedFile:
-            return "Pick an htdemucs.mlpackage, htdemucs.mlmodelc or zip file."
+            return "Pick an HTDemucs .mlpackage or .mlmodelc file."
         }
     }
 }
 
 /// Finds, downloads, imports and compiles the FP32 HTDemucs Core ML model.
-/// The model is stored in Application Support/Models/HTDemucs. No model file is
-/// shipped in the repository. Compute units are always CPU + GPU.
+/// Downloads come directly from the public Hugging Face repository
+/// dexxdean/htdemucs-coreml. The model is stored in
+/// Application Support/Models/HTDemucs. Compute units are always CPU + GPU.
 @MainActor
 final class StemModelManager: NSObject, ObservableObject {
     static let shared = StemModelManager()
 
-    /// Optional HTTPS URL of a zip archive that contains htdemucs.mlpackage or
-    /// htdemucs.mlmodelc. Leave empty to rely on the bundle or manual import.
-    static let modelDownloadURLString = ""
+    /// Public Hugging Face base URL of the HTDemucs_CoreML.mlpackage folder.
+    static let modelBaseURLString = "https://huggingface.co/dexxdean/htdemucs-coreml/resolve/main/HTDemucs_CoreML.mlpackage/"
+    static let packageDirectoryName = "HTDemucs_CoreML.mlpackage"
+    static let compiledDirectoryName = "HTDemucs_CoreML.mlmodelc"
+
+    struct ModelFileSpec {
+        let relativePath: String
+        let expectedSize: Int64
+
+        var fileName: String { (relativePath as NSString).lastPathComponent }
+    }
+
+    /// The three files that make up HTDemucs_CoreML.mlpackage, in download order.
+    static let modelFiles: [ModelFileSpec] = [
+        ModelFileSpec(relativePath: "Manifest.json", expectedSize: 617),
+        ModelFileSpec(relativePath: "Data/com.apple.CoreML/model.mlmodel", expectedSize: 42_821_996),
+        ModelFileSpec(relativePath: "Data/com.apple.CoreML/weights/weight.bin", expectedSize: 378_366_080),
+    ]
 
     static let maxDownloadAttempts = 3
 
     @Published private(set) var state: StemModelState = .notDownloaded
     @Published private(set) var modelURL: URL?
 
-    private var downloadTask: URLSessionDownloadTask?
-    private var downloadDelegate: ModelDownloadDelegate?
+    private var activeDownloadTask: URLSessionDownloadTask?
+    private var activeDelegate: ModelFileDownloadDelegate?
     private var isPreparing = false
     private var cancelRequested = false
+
+    private struct PendingModelFile {
+        let relativePath: String
+        let fileName: String
+        let expectedSize: Int64
+        let destination: URL
+        var completed: Bool
+    }
 
     override init() {
         super.init()
@@ -73,14 +93,29 @@ final class StemModelManager: NSObject, ObservableObject {
         return base.appendingPathComponent("Models/HTDemucs", isDirectory: true)
     }
 
+    static var packageDirectoryURL: URL {
+        modelsDirectory.appendingPathComponent(packageDirectoryName, isDirectory: true)
+    }
+
     nonisolated static func makeModelConfiguration() -> MLModelConfiguration {
         let config = MLModelConfiguration()
         config.computeUnits = .cpuAndGPU
         return config
     }
 
-    var hasConfiguredDownloadURL: Bool {
-        configuredDownloadURL() != nil
+    static func remoteURL(for relativePath: String) -> URL? {
+        let encoded = relativePath
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { String($0).addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? String($0) }
+            .joined(separator: "/")
+        return URL(string: modelBaseURLString + encoded)
+    }
+
+    private static func fileSize(at url: URL) -> Int64? {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              (attributes[.type] as? FileAttributeType) == .typeRegular,
+              let size = attributes[.size] as? NSNumber else { return nil }
+        return size.int64Value
     }
 
     func refreshStateFromDisk() {
@@ -91,14 +126,6 @@ final class StemModelManager: NSObject, ObservableObject {
             modelURL = nil
             state = .notDownloaded
         }
-    }
-
-    private func configuredDownloadURL() -> URL? {
-        let raw = Self.modelDownloadURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty, let url = URL(string: raw) else { return nil }
-        let scheme = url.scheme?.lowercased() ?? ""
-        guard scheme == "https" || scheme == "http" else { return nil }
-        return url
     }
 
     private func bundledModelURL() -> URL? {
@@ -147,7 +174,7 @@ final class StemModelManager: NSObject, ObservableObject {
 
     private func locateReadyModel() -> URL? {
         let dir = Self.modelsDirectory
-        let canonical = dir.appendingPathComponent("htdemucs.mlmodelc", isDirectory: true)
+        let canonical = dir.appendingPathComponent(Self.compiledDirectoryName, isDirectory: true)
         if FileManager.default.fileExists(atPath: canonical.path) { return canonical }
         if let found = findModel(in: dir, extension: "mlmodelc") { return found }
         if let bundled = bundledModelURL(), bundled.pathExtension.lowercased() == "mlmodelc" {
@@ -167,8 +194,10 @@ final class StemModelManager: NSObject, ObservableObject {
 
     // MARK: Ensure model
 
-    /// Returns a compiled .mlmodelc URL. Compiles a local .mlpackage first. If no
-    /// model exists and no download URL is set, throws StemModelError.noDownloadURL.
+    /// Returns a compiled .mlmodelc URL. Uses a cached compiled model first,
+    /// then a local .mlpackage (manual import, bundled or a previous download).
+    /// Otherwise downloads the three HTDemucs_CoreML.mlpackage files from
+    /// Hugging Face, compiles them and caches the compiled model.
     func ensureModel() async throws -> URL {
         if let ready = locateReadyModel() {
             modelURL = ready
@@ -181,100 +210,195 @@ final class StemModelManager: NSObject, ObservableObject {
         defer {
             isPreparing = false
             cancelRequested = false
+            activeDownloadTask = nil
+            activeDelegate = nil
         }
 
-        if let package = locateLocalPackage() {
-            do {
-                let compiled = try await compileAndCache(packageURL: package, removeSource: false)
-                modelURL = compiled
-                state = .ready
-                return compiled
-            } catch {
-                if configuredDownloadURL() == nil {
-                    let message = error.localizedDescription
-                    state = .failed(message)
-                    throw error
-                }
-            }
-        }
-
-        guard let url = configuredDownloadURL() else {
-            state = .notDownloaded
-            throw StemModelError.noDownloadURL
-        }
-
-        var lastError: Error = StemModelError.downloadFailed("Unknown error.")
-        for attempt in 1...Self.maxDownloadAttempts {
-            if cancelRequested || Task.isCancelled { throw CancellationError() }
-            do {
-                let archiveURL = try await downloadArchive(from: url)
-                if cancelRequested || Task.isCancelled {
-                    try? FileManager.default.removeItem(at: archiveURL)
-                    throw CancellationError()
-                }
-                let model = try await extractAndCompile(archiveURL: archiveURL)
-                modelURL = model
-                state = .ready
-                return model
-            } catch is CancellationError {
-                state = .notDownloaded
+        do {
+            let compiled = try await prepareAndCompile()
+            modelURL = compiled
+            state = .ready
+            return compiled
+        } catch is CancellationError {
+            resetCancelledState()
+            throw CancellationError()
+        } catch {
+            if cancelRequested || Task.isCancelled {
+                resetCancelledState()
                 throw CancellationError()
-            } catch {
-                lastError = error
-                if cancelRequested || Task.isCancelled {
-                    state = .notDownloaded
-                    throw CancellationError()
-                }
-                if attempt < Self.maxDownloadAttempts {
-                    let delay = UInt64(attempt) * 1_500_000_000
-                    try? await Task.sleep(nanoseconds: delay)
-                }
             }
+            let message = error.localizedDescription
+            state = .failed(message)
+            throw error
         }
-        let message = lastError.localizedDescription
-        state = .failed(message)
-        throw lastError
     }
 
-    /// Cancels an active download or preparation and resets the state.
-    func cancelPreparation() {
-        cancelRequested = true
-        downloadTask?.cancel()
-        downloadDelegate?.cancel()
-        downloadDelegate = nil
-        downloadTask = nil
+    private func resetCancelledState() {
         if case .downloading = state { state = .notDownloaded }
         if case .compiling = state { state = .notDownloaded }
     }
 
+    private func prepareAndCompile() async throws -> URL {
+        let canonicalPackage = Self.packageDirectoryURL
+        if let local = locateLocalPackage() {
+            let isCanonical = local.standardizedFileURL.path == canonicalPackage.standardizedFileURL.path
+            if !isCanonical {
+                return try await compileAndCache(packageURL: local, removeSource: false)
+            }
+        }
+        try await downloadMissingFiles(to: canonicalPackage)
+        if cancelRequested || Task.isCancelled { throw CancellationError() }
+        return try await compileAndCache(packageURL: canonicalPackage, removeSource: false)
+    }
+
+    /// Cancels an active download or compilation. Finished files stay on disk
+    /// and are reused on the next attempt. A cancelled download never compiles.
+    func cancelPreparation() {
+        cancelRequested = true
+        activeDownloadTask?.cancel()
+        activeDelegate?.cancel()
+        activeDownloadTask = nil
+        activeDelegate = nil
+        resetCancelledState()
+    }
+
     // MARK: Download
 
-    private func downloadArchive(from url: URL) async throws -> URL {
+    private func setDownloadProgress(_ progress: Double) {
+        guard !cancelRequested else { return }
+        let clamped = max(0, min(1, progress))
+        switch state {
+        case .notDownloaded, .downloading:
+            state = .downloading(progress: clamped)
+        case .compiling, .ready, .failed:
+            break
+        }
+    }
+
+    private func downloadMissingFiles(to packageDirectory: URL) async throws {
+        let fm = FileManager.default
+        var items: [PendingModelFile] = Self.modelFiles.map { file in
+            let destination = packageDirectory.appendingPathComponent(file.relativePath)
+            let existing = Self.fileSize(at: destination)
+            return PendingModelFile(
+                relativePath: file.relativePath,
+                fileName: file.fileName,
+                expectedSize: file.expectedSize,
+                destination: destination,
+                completed: existing == file.expectedSize
+            )
+        }
+        guard items.contains(where: { !$0.completed }) else { return }
+
+        try fm.createDirectory(at: packageDirectory, withIntermediateDirectories: true)
+
+        var completedBytes = items.filter(\.completed).reduce(Int64(0)) { $0 + $1.expectedSize }
+        var totalExpected = items.reduce(Int64(0)) { $0 + $1.expectedSize }
+        setDownloadProgress(totalExpected > 0 ? Double(completedBytes) / Double(totalExpected) : 0)
+
+        for index in items.indices where !items[index].completed {
+            if cancelRequested || Task.isCancelled { throw CancellationError() }
+            let item = items[index]
+            guard let url = Self.remoteURL(for: item.relativePath) else {
+                throw StemModelError.downloadFailed("The model file URL is not valid.")
+            }
+            let baseCompleted = completedBytes
+            let baseFileExpected = item.expectedSize
+            let baseTotal = totalExpected
+            let progressHandler: @Sendable (Int64, Int64) -> Void = { [weak self] received, expected in
+                Task { @MainActor [weak self] in
+                    guard let self, !self.cancelRequested else { return }
+                    let fileExpected = expected > 0 ? expected : baseFileExpected
+                    let total = baseTotal - baseFileExpected + fileExpected
+                    guard total > 0 else { return }
+                    let combined = baseCompleted + max(0, min(received, fileExpected))
+                    self.setDownloadProgress(Double(combined) / Double(total))
+                }
+            }
+            let tempURL = try await downloadFileWithRetry(url: url, item: item, onProgress: progressHandler)
+            if cancelRequested || Task.isCancelled {
+                try? fm.removeItem(at: tempURL)
+                throw CancellationError()
+            }
+            let destination = item.destination
+            do {
+                try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if fm.fileExists(atPath: destination.path) { try fm.removeItem(at: destination) }
+                do {
+                    try fm.moveItem(at: tempURL, to: destination)
+                } catch {
+                    try fm.copyItem(at: tempURL, to: destination)
+                    try? fm.removeItem(at: tempURL)
+                }
+            } catch {
+                try? fm.removeItem(at: tempURL)
+                throw StemModelError.downloadFailed("Could not save \(item.fileName): \(error.localizedDescription)")
+            }
+            let actualSize = Self.fileSize(at: destination) ?? item.expectedSize
+            completedBytes = baseCompleted + actualSize
+            totalExpected = baseTotal - baseFileExpected + actualSize
+            items[index].completed = true
+            setDownloadProgress(totalExpected > 0 ? Double(completedBytes) / Double(totalExpected) : 0)
+        }
+    }
+
+    /// Retries one file on network errors only. HTTP status errors fail at once.
+    private func downloadFileWithRetry(
+        url: URL,
+        item: PendingModelFile,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> URL {
+        var lastError = StemModelError.downloadFailed("Unknown error.")
+        for attempt in 1...Self.maxDownloadAttempts {
+            if cancelRequested || Task.isCancelled { throw CancellationError() }
+            do {
+                return try await downloadFile(url: url, fileName: item.fileName, onProgress: onProgress)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch let error as StemModelError {
+                throw error
+            } catch let error as URLError where error.code == .cancelled {
+                throw CancellationError()
+            } catch {
+                lastError = .downloadFailed("\(item.fileName): \(error.localizedDescription)")
+                if attempt < Self.maxDownloadAttempts {
+                    do {
+                        try await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000)
+                    } catch {
+                        throw CancellationError()
+                    }
+                    if cancelRequested || Task.isCancelled { throw CancellationError() }
+                }
+            }
+        }
+        throw lastError
+    }
+
+    private func downloadFile(
+        url: URL,
+        fileName: String,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> URL {
         try Task.checkCancellation()
         if cancelRequested { throw CancellationError() }
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
-                let delegate = ModelDownloadDelegate(
-                    onProgress: { [weak self] progress in
-                        Task { @MainActor [weak self] in
-                            guard let self, case .downloading = self.state, !self.cancelRequested else { return }
-                            if progress >= 0 {
-                                self.state = .downloading(progress: min(0.98, max(0, progress)))
-                            }
-                        }
-                    },
+                let delegate = ModelFileDownloadDelegate(
+                    fileName: fileName,
+                    onProgress: onProgress,
                     onFinish: { [weak self] result in
                         Task { @MainActor [weak self] in
                             guard let self else {
-                                if case .success(let fileURL) = result {
+                                switch result {
+                                case .success(let fileURL):
                                     continuation.resume(returning: fileURL)
-                                } else if case .failure(let error) = result {
+                                case .failure(let error):
                                     continuation.resume(throwing: error)
                                 }
                                 return
                             }
-                            self.downloadDelegate = nil
-                            self.downloadTask = nil
+                            self.activeDelegate = nil
+                            self.activeDownloadTask = nil
                             if self.cancelRequested {
                                 if case .success(let fileURL) = result {
                                     try? FileManager.default.removeItem(at: fileURL)
@@ -291,57 +415,21 @@ final class StemModelManager: NSObject, ObservableObject {
                         }
                     }
                 )
-                self.downloadDelegate = delegate
-                self.state = .downloading(progress: 0)
-                self.downloadTask = delegate.start(url: url)
+                self.activeDelegate = delegate
+                let request = URLRequest(url: url)
+                self.activeDownloadTask = delegate.start(request: request)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.cancelRequested = true
-                self?.downloadTask?.cancel()
-                self?.downloadDelegate?.cancel()
+                guard let self else { return }
+                self.cancelRequested = true
+                self.activeDownloadTask?.cancel()
+                self.activeDelegate?.cancel()
             }
         }
     }
 
-    private func extractAndCompile(archiveURL: URL) async throws -> URL {
-        state = .compiling
-        let dir = Self.modelsDirectory
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        do {
-            _ = try await Task.detached(priority: .userInitiated) {
-                try ZipArchiveExtractor.extract(archiveURL: archiveURL, to: dir)
-                return dir
-            }.value
-        } catch {
-            try? FileManager.default.removeItem(at: archiveURL)
-            throw StemModelError.archiveInvalid
-        }
-        try? FileManager.default.removeItem(at: archiveURL)
-        if cancelRequested || Task.isCancelled { throw CancellationError() }
-
-        if let compiled = findModel(in: dir, extension: "mlmodelc") {
-            return try cacheCompiledModel(from: compiled)
-        }
-        if let package = findModel(in: dir, extension: "mlpackage") {
-            return try await compileAndCache(packageURL: package, removeSource: true)
-        }
-        throw StemModelError.modelNotFound
-    }
-
-    private func cacheCompiledModel(from source: URL) throws -> URL {
-        let dir = Self.modelsDirectory
-        let dest = dir.appendingPathComponent("htdemucs.mlmodelc", isDirectory: true)
-        let fm = FileManager.default
-        if source.standardizedFileURL.path == dest.standardizedFileURL.path { return dest }
-        if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
-        do {
-            try fm.copyItem(at: source, to: dest)
-        } catch {
-            throw StemModelError.compilationFailed(error.localizedDescription)
-        }
-        return dest
-    }
+    // MARK: Compile and cache
 
     private func compileAndCache(packageURL: URL, removeSource: Bool) async throws -> URL {
         state = .compiling
@@ -353,24 +441,27 @@ final class StemModelManager: NSObject, ObservableObject {
         } catch {
             throw StemModelError.compilationFailed(error.localizedDescription)
         }
+        defer { try? FileManager.default.removeItem(at: compiledTemp) }
         if cancelRequested || Task.isCancelled { throw CancellationError() }
         let dir = Self.modelsDirectory
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        let dest = dir.appendingPathComponent("htdemucs.mlmodelc", isDirectory: true)
+        let dest = dir.appendingPathComponent(Self.compiledDirectoryName, isDirectory: true)
         if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
         do {
             try fm.copyItem(at: compiledTemp, to: dest)
         } catch {
             throw StemModelError.compilationFailed(error.localizedDescription)
         }
+        let legacy = dir.appendingPathComponent("htdemucs.mlmodelc", isDirectory: true)
+        if fm.fileExists(atPath: legacy.path) { try? fm.removeItem(at: legacy) }
         if removeSource { try? fm.removeItem(at: packageURL) }
         return dest
     }
 
     // MARK: Manual import
 
-    /// Copies a picked htdemucs.mlpackage, htdemucs.mlmodelc or zip archive into
+    /// Copies a picked HTDemucs .mlpackage or .mlmodelc into
     /// Application Support/Models/HTDemucs, then compiles it if needed.
     @discardableResult
     func importModel(from url: URL) async throws -> URL {
@@ -379,13 +470,13 @@ final class StemModelManager: NSObject, ObservableObject {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
         let dir = Self.modelsDirectory
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        state = .compiling
         do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            state = .compiling
             let model: URL
             let ext = url.pathExtension.lowercased()
             if ext == "mlmodelc" {
-                let dest = dir.appendingPathComponent("htdemucs.mlmodelc", isDirectory: true)
+                let dest = dir.appendingPathComponent(Self.compiledDirectoryName, isDirectory: true)
                 if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
                 try fm.copyItem(at: url, to: dest)
                 model = dest
@@ -394,18 +485,15 @@ final class StemModelManager: NSObject, ObservableObject {
                 if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
                 try fm.copyItem(at: url, to: staged)
                 model = try await compileAndCache(packageURL: staged, removeSource: true)
-            } else if ext == "zip" {
-                let staged = fm.temporaryDirectory.appendingPathComponent("htdemucs-import-\(UUID().uuidString).zip")
-                if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
-                try fm.copyItem(at: url, to: staged)
-                defer { try? fm.removeItem(at: staged) }
-                model = try await extractAndCompile(archiveURL: staged)
             } else {
                 throw StemModelError.unsupportedFile
             }
             modelURL = model
             state = .ready
             return model
+        } catch is CancellationError {
+            resetCancelledState()
+            throw CancellationError()
         } catch {
             let message = error.localizedDescription
             state = .failed(message)
@@ -414,27 +502,34 @@ final class StemModelManager: NSObject, ObservableObject {
     }
 }
 
-// MARK: - Download delegate
+// MARK: - Per-file download delegate
 
-private final class ModelDownloadDelegate: NSObject, URLSessionDownloadDelegate {
-    private let onProgress: (Double) -> Void
-    private let onFinish: (Result<URL, Error>) -> Void
+private final class ModelFileDownloadDelegate: NSObject, URLSessionDownloadDelegate {
+    private let fileName: String
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private let onFinish: @Sendable (Result<URL, Error>) -> Void
     private var session: URLSession?
     private var completed = false
     private let lock = NSLock()
 
-    init(onProgress: @escaping (Double) -> Void, onFinish: @escaping (Result<URL, Error>) -> Void) {
+    init(
+        fileName: String,
+        onProgress: @escaping @Sendable (Int64, Int64) -> Void,
+        onFinish: @escaping @Sendable (Result<URL, Error>) -> Void
+    ) {
+        self.fileName = fileName
         self.onProgress = onProgress
         self.onFinish = onFinish
     }
 
-    func start(url: URL) -> URLSessionDownloadTask {
+    func start(request: URLRequest) -> URLSessionDownloadTask {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 60
         configuration.timeoutIntervalForResource = 3600
+        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         let session = URLSession(configuration: configuration, delegate: self, delegateQueue: nil)
         self.session = session
-        let task = session.downloadTask(with: url)
+        let task = session.downloadTask(with: request)
         task.resume()
         return task
     }
@@ -450,21 +545,20 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDownloadDelegate 
         totalBytesWritten: Int64,
         totalBytesExpectedToWrite: Int64
     ) {
-        guard totalBytesExpectedToWrite > 0 else {
-            onProgress(-1)
-            return
-        }
-        onProgress(Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))
+        onProgress(totalBytesWritten, totalBytesExpectedToWrite)
     }
 
     func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        if let response = downloadTask.response as? HTTPURLResponse,
-           !(200...299).contains(response.statusCode) {
-            finish(.failure(StemModelError.downloadFailed("Server returned status \(response.statusCode).")))
+        guard let response = downloadTask.response as? HTTPURLResponse else {
+            finish(.failure(StemModelError.downloadFailed("The server response for \(fileName) was not valid.")))
+            return
+        }
+        guard (200...299).contains(response.statusCode) else {
+            finish(.failure(StemModelError.httpStatus(response.statusCode, fileName)))
             return
         }
         let fm = FileManager.default
-        let staged = fm.temporaryDirectory.appendingPathComponent("htdemucs-download-\(UUID().uuidString).zip")
+        let staged = fm.temporaryDirectory.appendingPathComponent("htdemucs-\(UUID().uuidString).part")
         do {
             if fm.fileExists(atPath: staged.path) { try fm.removeItem(at: staged) }
             try fm.moveItem(at: location, to: staged)
@@ -494,138 +588,6 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDownloadDelegate 
     }
 }
 
-// MARK: - Small Process-free ZIP extractor
-
-/// Reads a ZIP archive with Foundation and Apple's Compression framework.
-/// Supports stored (method 0) and deflated (method 8) entries. Rejects unsafe paths.
-enum ZipArchiveExtractor {
-    enum ZipError: LocalizedError {
-        case invalidArchive
-        case unsupportedMethod(Int)
-        case corruptEntry(String)
-        case inflateFailed(String)
-
-        var errorDescription: String? {
-            switch self {
-            case .invalidArchive: return "The zip archive is not valid."
-            case .unsupportedMethod(let method): return "Unsupported zip compression method \(method)."
-            case .corruptEntry(let name): return "The zip entry \(name) is corrupt."
-            case .inflateFailed(let name): return "Could not decompress \(name)."
-            }
-        }
-    }
-
-    static func extract(archiveURL: URL, to destination: URL) throws {
-        let data = try Data(contentsOf: archiveURL)
-        let bytes = [UInt8](data)
-        guard bytes.count >= 22 else { throw ZipError.invalidArchive }
-        let fm = FileManager.default
-        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
-
-        guard let eocd = findEndOfCentralDirectory(bytes) else { throw ZipError.invalidArchive }
-        let entryCount = Int(readUInt16(bytes, eocd + 10))
-        let centralOffset = Int(readUInt32(bytes, eocd + 16))
-        guard centralOffset >= 0, centralOffset < bytes.count else { throw ZipError.invalidArchive }
-
-        var cursor = centralOffset
-        for _ in 0..<entryCount {
-            guard cursor + 46 <= bytes.count, readUInt32(bytes, cursor) == 0x02014b50 else {
-                throw ZipError.invalidArchive
-            }
-            let method = Int(readUInt16(bytes, cursor + 10))
-            let compressedSize = Int(readUInt32(bytes, cursor + 20))
-            let uncompressedSize = Int(readUInt32(bytes, cursor + 24))
-            let nameLength = Int(readUInt16(bytes, cursor + 28))
-            let extraLength = Int(readUInt16(bytes, cursor + 30))
-            let commentLength = Int(readUInt16(bytes, cursor + 32))
-            let localOffset = Int(readUInt32(bytes, cursor + 42))
-            guard cursor + 46 + nameLength <= bytes.count else { throw ZipError.invalidArchive }
-            let nameData = Data(bytes[(cursor + 46)..<(cursor + 46 + nameLength)])
-            let name = String(data: nameData, encoding: .utf8)
-                ?? String(data: nameData, encoding: .isoLatin1)
-                ?? ""
-            cursor += 46 + nameLength + extraLength + commentLength
-            guard !name.isEmpty else { continue }
-
-            let safeComponents = name
-                .replacingOccurrences(of: "\\", with: "/")
-                .split(separator: "/")
-                .map(String.init)
-                .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
-            guard !safeComponents.isEmpty else { continue }
-            if name.hasPrefix("/") { continue }
-            let isDirectory = name.hasSuffix("/")
-            let outputURL = safeComponents.reduce(destination) { $0.appendingPathComponent($1) }
-            if isDirectory {
-                try fm.createDirectory(at: outputURL, withIntermediateDirectories: true)
-                continue
-            }
-
-            guard localOffset >= 0, localOffset + 30 <= bytes.count,
-                  readUInt32(bytes, localOffset) == 0x04034b50 else { throw ZipError.invalidArchive }
-            let localNameLength = Int(readUInt16(bytes, localOffset + 26))
-            let localExtraLength = Int(readUInt16(bytes, localOffset + 28))
-            let dataStart = localOffset + 30 + localNameLength + localExtraLength
-            guard dataStart + compressedSize <= bytes.count else { throw ZipError.corruptEntry(name) }
-            let payload = Array(bytes[dataStart..<(dataStart + compressedSize)])
-            let output: [UInt8]
-            if method == 0 {
-                output = payload
-            } else if method == 8 {
-                output = try inflateRaw(payload, expectedSize: uncompressedSize, name: name)
-            } else {
-                throw ZipError.unsupportedMethod(method)
-            }
-            try fm.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try Data(output).write(to: outputURL, options: .atomic)
-        }
-    }
-
-    private static func findEndOfCentralDirectory(_ bytes: [UInt8]) -> Int? {
-        guard bytes.count >= 22 else { return nil }
-        let minimum = max(0, bytes.count - 22 - 65_535)
-        var index = bytes.count - 22
-        while index >= minimum {
-            if readUInt32(bytes, index) == 0x06054b50 { return index }
-            index -= 1
-        }
-        return nil
-    }
-
-    private static func readUInt16(_ bytes: [UInt8], _ offset: Int) -> UInt16 {
-        guard offset >= 0, offset + 2 <= bytes.count else { return 0 }
-        return UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
-    }
-
-    private static func readUInt32(_ bytes: [UInt8], _ offset: Int) -> UInt32 {
-        guard offset >= 0, offset + 4 <= bytes.count else { return 0 }
-        return UInt32(bytes[offset])
-            | (UInt32(bytes[offset + 1]) << 8)
-            | (UInt32(bytes[offset + 2]) << 16)
-            | (UInt32(bytes[offset + 3]) << 24)
-    }
-
-    private static func inflateRaw(_ payload: [UInt8], expectedSize: Int, name: String) throws -> [UInt8] {
-        if expectedSize == 0 { return [] }
-        guard !payload.isEmpty else { throw ZipError.corruptEntry(name) }
-        let destination = UnsafeMutablePointer<UInt8>.allocate(capacity: expectedSize)
-        defer { destination.deallocate() }
-        let decoded: Int = payload.withUnsafeBufferPointer { source in
-            guard let base = source.baseAddress else { return 0 }
-            return compression_decode_buffer(
-                destination,
-                expectedSize,
-                base,
-                payload.count,
-                nil,
-                COMPRESSION_ZLIB
-            )
-        }
-        guard decoded > 0 else { throw ZipError.inflateFailed(name) }
-        return Array(UnsafeBufferPointer(start: destination, count: decoded))
-    }
-}
-
 // MARK: - Document picker for manual model import
 
 struct StemModelDocumentPicker: UIViewControllerRepresentable {
@@ -640,7 +602,6 @@ struct StemModelDocumentPicker: UIViewControllerRepresentable {
         var types: [UTType] = []
         if let mlpackage = UTType(filenameExtension: "mlpackage") { types.append(mlpackage) }
         if let mlmodelc = UTType(filenameExtension: "mlmodelc") { types.append(mlmodelc) }
-        types.append(.zip)
         types.append(.data)
         types.append(.folder)
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types, asCopy: true)
