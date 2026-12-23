@@ -26,6 +26,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             let clamped = max(0, min(1, vocalVolume))
             if clamped != vocalVolume { vocalVolume = clamped }
             vocalPlayerNode.volume = PlayerEngine.perceptualVocalGain(clamped)
+            applyInstrumentalPresenceGain(for: clamped)
         }
     }
     @Published var isSingModeActive = false
@@ -54,6 +55,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     // makeup gain node, then the existing deckMixer -> eqNode -> mainMixer path.
     private let vocalPlayerNode = AVAudioPlayerNode()
     private let instrumentalPlayerNode = AVAudioPlayerNode()
+    // Instrumental-only presence dip: one parametric bell at 3 kHz. It sits
+    // between instrumentalPlayerNode and stemMixer so the vocal path is untouched.
+    private let instrumentalPresenceEQ = AVAudioUnitEQ(numberOfBands: 1)
     private let stemMixer = AVAudioMixerNode()
     private let stemMakeupGain = AVAudioUnitEQ(numberOfBands: 1)
     private var stemConnectedFormat: AVAudioFormat?
@@ -125,9 +129,11 @@ final class PlayerEngine: NSObject, ObservableObject {
         engine.attach(eqNode)
         engine.attach(vocalPlayerNode)
         engine.attach(instrumentalPlayerNode)
+        engine.attach(instrumentalPresenceEQ)
         engine.attach(stemMixer)
         engine.attach(stemMakeupGain)
         configureEqualizerBands()
+        configureInstrumentalPresenceEQ()
         stemMakeupGain.globalGain = 6.0
         if let band = stemMakeupGain.bands.first {
             band.bypass = true
@@ -159,6 +165,33 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         eqNode.bypass = true
         eqNode.globalGain = 0
+    }
+
+    /// Sets up the single presence bell band used only on the instrumental stem.
+    private func configureInstrumentalPresenceEQ() {
+        instrumentalPresenceEQ.globalGain = 0
+        instrumentalPresenceEQ.bypass = false
+        if let band = instrumentalPresenceEQ.bands.first {
+            band.filterType = .parametric
+            band.frequency = 3000
+            band.bandwidth = 0.8
+            band.bypass = false
+        }
+        applyInstrumentalPresenceGain(for: vocalVolume)
+    }
+
+    /// Maps vocalVolume to the instrumental 3 kHz dip: 0 dB at or above 0.25,
+    /// then a linear slope down to -3.5 dB at 0.0.
+    private static func instrumentalPresenceGain(for normalized: Float) -> Float {
+        let clamped = max(0, min(1, normalized))
+        if clamped >= 0.25 { return 0.0 }
+        return -3.5 * (1.0 - clamped / 0.25)
+    }
+
+    /// Updates only the bell gain; the EQ node is never recreated.
+    private func applyInstrumentalPresenceGain(for normalized: Float) {
+        let gain = PlayerEngine.instrumentalPresenceGain(for: normalized)
+        instrumentalPresenceEQ.bands.first?.gain = gain
     }
 
     /// Routes a player node into the shared deck mixer using the source file format.
@@ -563,11 +596,13 @@ final class PlayerEngine: NSObject, ObservableObject {
 
     private func applyVocalVolume() {
         vocalPlayerNode.volume = PlayerEngine.perceptualVocalGain(vocalVolume)
+        applyInstrumentalPresenceGain(for: vocalVolume)
     }
 
     /// Routes the two stem nodes into the stem mixer using the stem file format.
-    /// The stem mixer feeds the +6 dB makeup node, which feeds the existing
-    /// deckMixer -> 10-band EQ -> main mixer chain.
+    /// Vocal goes straight to bus 0. Instrumental goes through the single-band
+    /// presence EQ to bus 1. The stem mixer feeds the +6 dB makeup node, which
+    /// feeds the existing deckMixer -> 10-band EQ -> main mixer chain.
     private func connectStemNodes(format: AVAudioFormat) {
         if let connected = stemConnectedFormat,
            connected.sampleRate == format.sampleRate,
@@ -578,9 +613,12 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         engine.disconnectNodeOutput(vocalPlayerNode)
         engine.disconnectNodeOutput(instrumentalPlayerNode)
+        engine.disconnectNodeOutput(instrumentalPresenceEQ)
         engine.connect(vocalPlayerNode, to: stemMixer, fromBus: 0, toBus: 0, format: format)
-        engine.connect(instrumentalPlayerNode, to: stemMixer, fromBus: 0, toBus: 1, format: format)
+        engine.connect(instrumentalPlayerNode, to: instrumentalPresenceEQ, fromBus: 0, toBus: 0, format: format)
+        engine.connect(instrumentalPresenceEQ, to: stemMixer, fromBus: 0, toBus: 1, format: format)
         stemConnectedFormat = format
+        applyInstrumentalPresenceGain(for: vocalVolume)
     }
 
     private enum StemOpenError: LocalizedError {

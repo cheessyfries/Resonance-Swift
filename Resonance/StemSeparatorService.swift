@@ -57,8 +57,12 @@ final class StemSeparatorService: ObservableObject {
         }
     }
 
+    /// Version tag in the hash input. Bump it when the stem signal chain changes
+    /// so old cached stems are ignored and separated again.
+    private static let stemCacheVersion = "v2-bleed-cancel"
+
     func trackHash(for track: Track) -> String {
-        let key = "\(track.id)|\(track.fileName)|\(track.fileSize)|\(track.duration)"
+        let key = "\(track.id)|\(track.fileName)|\(track.fileSize)|\(track.duration)|\(Self.stemCacheVersion)"
         let digest = SHA256.hash(data: Data(key.utf8))
         return digest.map { String(format: "%02x", $0) }.joined().prefix(32).description
     }
@@ -633,17 +637,23 @@ private enum StemSeparationWorker {
         var vocalR = [Float](repeating: 0, count: segment)
         var instL = [Float](repeating: 0, count: segment)
         var instR = [Float](repeating: 0, count: segment)
+        // Subtle residual bleed cancellation: subtract 6% of the vocal stem
+        // from drums + bass + other. Done on the raw Float32 samples before
+        // crossfade and the -6 dB headroom scale. The vocal stem stays unchanged.
+        let bleedCancel: Float = 0.06
         for i in 0..<segment {
+            let vL = reader.value(stem: 0, sample: i, channel: 0)
+            let vR = reader.value(stem: 0, sample: i, channel: 1)
             let dL = reader.value(stem: 1, sample: i, channel: 0)
             let dR = reader.value(stem: 1, sample: i, channel: 1)
             let bL = reader.value(stem: 2, sample: i, channel: 0)
             let bR = reader.value(stem: 2, sample: i, channel: 1)
             let oL = reader.value(stem: 3, sample: i, channel: 0)
             let oR = reader.value(stem: 3, sample: i, channel: 1)
-            vocalL[i] = reader.value(stem: 0, sample: i, channel: 0)
-            vocalR[i] = reader.value(stem: 0, sample: i, channel: 1)
-            instL[i] = dL + bL + oL
-            instR[i] = dR + bR + oR
+            vocalL[i] = vL
+            vocalR[i] = vR
+            instL[i] = (dL + bL + oL) - bleedCancel * vL
+            instR[i] = (dR + bR + oR) - bleedCancel * vR
         }
         return StemFrames(
             vocal: StereoChunk(left: vocalL, right: vocalR),
