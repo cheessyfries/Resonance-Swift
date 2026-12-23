@@ -21,6 +21,14 @@ final class PlayerEngine: NSObject, ObservableObject {
     @Published var shuffle = false
     @Published var playbackError: String?
     @Published var isAirPlayActive = false
+    @Published var vocalVolume: Float = 1.0 {
+        didSet {
+            let clamped = max(0, min(1, vocalVolume))
+            if clamped != vocalVolume { vocalVolume = clamped }
+            vocalPlayerNode.volume = PlayerEngine.perceptualVocalGain(clamped)
+        }
+    }
+    @Published var isSingModeActive = false
     private(set) var isSeeking = false
 
     var tracksProvider: (() -> [Track]) = { [] }
@@ -41,6 +49,19 @@ final class PlayerEngine: NSObject, ObservableObject {
     private let deckMixer = AVAudioMixerNode()
     private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
     private var connectedFormats: [AVAudioFormat?] = [nil, nil]
+
+    // Dual sample-locked stem path. Both stem nodes feed stemMixer, a +6 dB
+    // makeup gain node, then the existing deckMixer -> eqNode -> mainMixer path.
+    private let vocalPlayerNode = AVAudioPlayerNode()
+    private let instrumentalPlayerNode = AVAudioPlayerNode()
+    private let stemMixer = AVAudioMixerNode()
+    private let stemMakeupGain = AVAudioUnitEQ(numberOfBands: 1)
+    private var stemConnectedFormat: AVAudioFormat?
+    private var vocalStemFile: AVAudioFile?
+    private var instrumentalStemFile: AVAudioFile?
+    private var stemGeneration = 0
+    private var stemNodesScheduled = false
+    private var hasActivatedSingOnce = false
 
     // MARK: Playback state
 
@@ -99,7 +120,16 @@ final class PlayerEngine: NSObject, ObservableObject {
         engine.attach(playerNodes[1])
         engine.attach(deckMixer)
         engine.attach(eqNode)
+        engine.attach(vocalPlayerNode)
+        engine.attach(instrumentalPlayerNode)
+        engine.attach(stemMixer)
+        engine.attach(stemMakeupGain)
         configureEqualizerBands()
+        stemMakeupGain.globalGain = 6.0
+        if let band = stemMakeupGain.bands.first {
+            band.bypass = true
+        }
+        stemMakeupGain.bypass = false
 
         let mixerFormat = engine.mainMixerNode.outputFormat(forBus: 0)
         let graphFormat: AVAudioFormat
@@ -112,6 +142,8 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         engine.connect(deckMixer, to: eqNode, format: graphFormat)
         engine.connect(eqNode, to: engine.mainMixerNode, format: graphFormat)
+        engine.connect(stemMixer, to: stemMakeupGain, format: graphFormat)
+        engine.connect(stemMakeupGain, to: deckMixer, fromBus: 0, toBus: 2, format: graphFormat)
     }
 
     private func configureEqualizerBands() {
@@ -213,8 +245,12 @@ final class PlayerEngine: NSObject, ObservableObject {
         ensureEngineRunning()
         guard engine.isRunning else { return }
         if !wasRunning {
-            rescheduleActiveFromCurrentTime()
-            playerNodes[activeDeck].play()
+            if isSingModeActive {
+                rescheduleStemsFromCurrentTime(autoplay: true)
+            } else {
+                rescheduleActiveFromCurrentTime()
+                playerNodes[activeDeck].play()
+            }
         }
     }
 
@@ -515,6 +551,259 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
     }
 
+    // MARK: Sing mode (dual stem playback)
+
+    private static func perceptualVocalGain(_ normalized: Float) -> Float {
+        let x = max(0, min(1, normalized))
+        return x * x * (3 - 2 * x)
+    }
+
+    private func applyVocalVolume() {
+        vocalPlayerNode.volume = PlayerEngine.perceptualVocalGain(vocalVolume)
+    }
+
+    /// Routes the two stem nodes into the stem mixer using the stem file format.
+    /// The stem mixer feeds the +6 dB makeup node, which feeds the existing
+    /// deckMixer -> 10-band EQ -> main mixer chain.
+    private func connectStemNodes(format: AVAudioFormat) {
+        if let connected = stemConnectedFormat,
+           connected.sampleRate == format.sampleRate,
+           connected.channelCount == format.channelCount,
+           connected.commonFormat == format.commonFormat,
+           connected.isInterleaved == format.isInterleaved {
+            return
+        }
+        engine.disconnectNodeOutput(vocalPlayerNode)
+        engine.disconnectNodeOutput(instrumentalPlayerNode)
+        engine.connect(vocalPlayerNode, to: stemMixer, fromBus: 0, toBus: 0, format: format)
+        engine.connect(instrumentalPlayerNode, to: stemMixer, fromBus: 0, toBus: 1, format: format)
+        stemConnectedFormat = format
+    }
+
+    private func openStemFiles(_ stems: StemSeparatorService.StemPaths) -> (vocal: AVAudioFile, instrumental: AVAudioFile)? {
+        guard let vocal = try? AVAudioFile(forReading: stems.vocals),
+              let instrumental = try? AVAudioFile(forReading: stems.instrumental),
+              vocal.length > 0, instrumental.length > 0 else { return nil }
+        return (vocal, instrumental)
+    }
+
+    private func stopStemNodes() {
+        stemGeneration += 1
+        vocalPlayerNode.stop()
+        instrumentalPlayerNode.stop()
+        stemNodesScheduled = false
+    }
+
+    /// Schedules both stems for the same frame range. Both nodes are started
+    /// with the same future host time in startStemNodesPlaying().
+    private func scheduleStemNodes(fromFrame startFrame: AVAudioFramePosition) -> Bool {
+        guard let vocalFile = vocalStemFile, let instFile = instrumentalStemFile else { return false }
+        let vocalRemaining = max(0, vocalFile.length - startFrame)
+        let instRemaining = max(0, instFile.length - startFrame)
+        let frames = min(vocalRemaining, instRemaining)
+        guard frames > 0 else { return false }
+        stemGeneration += 1
+        let generation = stemGeneration
+        let frameCount = AVAudioFrameCount(frames)
+        vocalPlayerNode.scheduleSegment(
+            vocalFile,
+            startingFrame: startFrame,
+            frameCount: frameCount,
+            at: nil,
+            completionCallbackType: .dataPlayedBack,
+            completionHandler: nil
+        )
+        instrumentalPlayerNode.scheduleSegment(
+            instFile,
+            startingFrame: startFrame,
+            frameCount: frameCount,
+            at: nil,
+            completionCallbackType: .dataPlayedBack
+        ) { [weak self] _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                guard self.stemGeneration == generation else { return }
+                guard self.isSingModeActive, self.stemNodesScheduled else { return }
+                self.stemNodesScheduled = false
+                self.activeNodeScheduled = false
+                self.handleTrackEnded()
+            }
+        }
+        stemNodesScheduled = true
+        return true
+    }
+
+    private func startStemNodesPlaying() {
+        guard stemNodesScheduled else { return }
+        ensureEngineRunning()
+        guard engine.isRunning else {
+            isPlaying = false
+            return
+        }
+        let startTime = sharedStartTime()
+        vocalPlayerNode.play(at: startTime)
+        instrumentalPlayerNode.play(at: startTime)
+        isPlaying = true
+    }
+
+    private func startDualStemPlayback(
+        files: (vocal: AVAudioFile, instrumental: AVAudioFile),
+        at time: Double,
+        autoplay: Bool
+    ) -> Bool {
+        vocalStemFile = files.vocal
+        instrumentalStemFile = files.instrumental
+        let format = files.instrumental.processingFormat
+        connectStemNodes(format: format)
+        vocalPlayerNode.volume = PlayerEngine.perceptualVocalGain(vocalVolume)
+        instrumentalPlayerNode.volume = 1.0
+        let sr = format.sampleRate > 0 ? format.sampleRate : 44100
+        activeFileSampleRate = sr
+        activeFileFrameCount = files.instrumental.length
+        let limit = min(files.vocal.length, files.instrumental.length)
+        let stemDuration = Double(limit) / sr
+        if stemDuration > 0 { duration = stemDuration }
+        let clamped = max(0, min(time, stemDuration > 0 ? stemDuration : time))
+        setCurrentTime(clamped)
+        stopStemNodes()
+        let startFrame = stemFramePosition(for: clamped, limit: limit)
+        activeStartFrame = startFrame
+        activeStartTime = Double(startFrame) / max(1, sr)
+        guard startFrame < limit else {
+            isPlaying = false
+            updateNowPlayingPlaybackState()
+            return true
+        }
+        guard scheduleStemNodes(fromFrame: startFrame) else { return false }
+        if autoplay {
+            startStemNodesPlaying()
+        } else {
+            isPlaying = false
+        }
+        return true
+    }
+
+    private func stemFramePosition(for seconds: Double, limit: AVAudioFramePosition?) -> AVAudioFramePosition {
+        let sr = activeFileSampleRate > 0 ? activeFileSampleRate : 44100
+        let frame = AVAudioFramePosition((max(0, seconds) * sr).rounded())
+        let upper = limit ?? instrumentalStemFile?.length ?? frame
+        return max(0, min(frame, upper))
+    }
+
+    private func rescheduleStemsFromCurrentTime(autoplay: Bool) {
+        guard let vocalFile = vocalStemFile, let instFile = instrumentalStemFile else { return }
+        stopStemNodes()
+        let limit = min(vocalFile.length, instFile.length)
+        let startFrame = stemFramePosition(for: currentTime, limit: limit)
+        activeStartFrame = startFrame
+        activeStartTime = Double(startFrame) / max(1, activeFileSampleRate)
+        guard startFrame < limit else {
+            isPlaying = false
+            updateNowPlayingPlaybackState()
+            return
+        }
+        guard scheduleStemNodes(fromFrame: startFrame) else { return }
+        if autoplay {
+            startStemNodesPlaying()
+        } else {
+            isPlaying = false
+        }
+    }
+
+    private func restoreSinglePlayback(at time: Double, autoplay: Bool) {
+        guard let file = activeFile else {
+            isPlaying = false
+            return
+        }
+        let sr = file.processingFormat.sampleRate > 0 ? file.processingFormat.sampleRate : 44100
+        activeFileSampleRate = sr
+        activeFileFrameCount = file.length
+        if file.length > 0 { duration = Double(file.length) / sr }
+        let clamped = max(0, min(time, duration > 0 ? duration : time))
+        setCurrentTime(clamped)
+        stopNode(activeDeck)
+        activeNodeScheduled = false
+        let startFrame = framePosition(for: clamped)
+        activeStartFrame = startFrame
+        activeStartTime = Double(startFrame) / max(1, sr)
+        guard startFrame < file.length else {
+            isPlaying = false
+            return
+        }
+        connectPlayerNode(activeDeck, format: file.processingFormat)
+        scheduleFile(file, onNode: activeDeck, startingFrame: startFrame)
+        activeNodeScheduled = true
+        if autoplay {
+            ensureEngineRunning()
+            if engine.isRunning {
+                playerNodes[activeDeck].play()
+                isPlaying = true
+            } else {
+                isPlaying = false
+            }
+        } else {
+            isPlaying = false
+        }
+    }
+
+    /// Current timestamp from the active node when possible, so Sing mode
+    /// switches keep the exact playback position.
+    private func exactCurrentTimestamp() -> Double {
+        let node: AVAudioPlayerNode = isSingModeActive ? instrumentalPlayerNode : playerNodes[activeDeck]
+        if let nodeTime = node.lastRenderTime, let playerTime = node.playerTime(forNodeTime: nodeTime) {
+            let elapsed = max(0, Double(playerTime.sampleTime) / max(1, playerTime.sampleRate))
+            let t = activeStartTime + elapsed
+            let upper = duration > 0 ? duration : t
+            return max(0, min(t, upper))
+        }
+        return currentTime
+    }
+
+    /// Turns Sing mode on for the current track when cached stems exist.
+    @discardableResult
+    func activateSingMode() -> Bool {
+        guard let track = track(withId: currentTrackId) else { return false }
+        guard let stems = StemSeparatorService.shared.cachedStems(for: track) else { return false }
+        if isSingModeActive { return true }
+        guard let files = openStemFiles(stems) else { return false }
+        let timestamp = exactCurrentTimestamp()
+        let wasPlaying = isPlaying
+        cancelStandby()
+        stopNode(activeDeck)
+        activeNodeScheduled = false
+        isSingModeActive = true
+        let started = startDualStemPlayback(files: files, at: timestamp, autoplay: wasPlaying)
+        if !started {
+            isSingModeActive = false
+            stopStemNodes()
+            vocalStemFile = nil
+            instrumentalStemFile = nil
+            restoreSinglePlayback(at: timestamp, autoplay: wasPlaying)
+            return false
+        }
+        if !hasActivatedSingOnce {
+            hasActivatedSingOnce = true
+            vocalVolume = 0.15
+        } else {
+            applyVocalVolume()
+        }
+        updateNowPlayingPlaybackState()
+        return true
+    }
+
+    /// Turns Sing mode off and returns to single-file playback at the same timestamp.
+    func deactivateSingMode() {
+        guard isSingModeActive else { return }
+        let timestamp = exactCurrentTimestamp()
+        let wasPlaying = isPlaying
+        stopStemNodes()
+        vocalStemFile = nil
+        instrumentalStemFile = nil
+        isSingModeActive = false
+        restoreSinglePlayback(at: timestamp, autoplay: wasPlaying)
+        updateNowPlayingPlaybackState()
+    }
+
     // MARK: Public transport API
 
     func restore(trackId: String, queueIds: [String], shuffle: Bool) {
@@ -562,6 +851,11 @@ final class PlayerEngine: NSObject, ObservableObject {
         let wasRunning = engine.isRunning
         ensureEngineRunning()
         guard engine.isRunning else { return }
+        if isSingModeActive {
+            rescheduleStemsFromCurrentTime(autoplay: true)
+            updateNowPlayingPlaybackState()
+            return
+        }
         if !wasRunning || !activeNodeScheduled {
             rescheduleActiveFromCurrentTime()
         }
@@ -571,7 +865,12 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     func pause() {
-        playerNodes[activeDeck].pause()
+        if isSingModeActive {
+            vocalPlayerNode.pause()
+            instrumentalPlayerNode.pause()
+        } else {
+            playerNodes[activeDeck].pause()
+        }
         isPlaying = false
         updateNowPlayingPlaybackState()
     }
@@ -588,6 +887,11 @@ final class PlayerEngine: NSObject, ObservableObject {
         setCurrentTime(clamped)
         updateNowPlayingProgress(clamped)
         let wasPlaying = isPlaying
+        if isSingModeActive {
+            guard vocalStemFile != nil, instrumentalStemFile != nil else { return }
+            rescheduleStemsFromCurrentTime(autoplay: wasPlaying)
+            return
+        }
         guard let file = activeFile else { return }
         stopNode(activeDeck)
         activeNodeScheduled = false
@@ -676,6 +980,10 @@ final class PlayerEngine: NSObject, ObservableObject {
         if loadedTrackId == trackId {
             cancelStandby()
             stopNode(activeDeck)
+            stopStemNodes()
+            vocalStemFile = nil
+            instrumentalStemFile = nil
+            isSingModeActive = false
             activeNodeScheduled = false
             activeFile = nil
             loadedTrackId = nil
@@ -696,6 +1004,11 @@ final class PlayerEngine: NSObject, ObservableObject {
         for i in 0..<playerNodes.count {
             stopNode(i)
         }
+        stopStemNodes()
+        vocalStemFile = nil
+        instrumentalStemFile = nil
+        isSingModeActive = false
+        StemSeparatorService.shared.cancel()
         activeNodeScheduled = false
         activeFile = nil
         loadedTrackId = nil
@@ -748,6 +1061,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             NSLog("[Playback] Using fallback audio URL for %@: %@ (primary was %@)", track.title, url.path, resolution.primary.path)
         }
         cancelStandby()
+        StemSeparatorService.shared.cancelIfTrackChanged(to: trackId)
         let deckIdx = activeDeck
         loadedTrackId = trackId
         currentTrackId = trackId
@@ -778,6 +1092,32 @@ final class PlayerEngine: NSObject, ObservableObject {
         activeStartTime = 0
         if file.length > 0 {
             duration = Double(file.length) / sampleRate
+        }
+        stopStemNodes()
+        vocalStemFile = nil
+        instrumentalStemFile = nil
+        activeNodeScheduled = false
+        if isSingModeActive {
+            if let stems = StemSeparatorService.shared.cachedStems(for: track),
+               let files = openStemFiles(stems) {
+                stopNode(deckIdx)
+                let started = startDualStemPlayback(files: files, at: 0, autoplay: autoplay)
+                if started {
+                    if autoplay && isPlaying { onTrackPlayed?(trackId) }
+                    updateNowPlaying()
+                    return
+                }
+            }
+            // No cached stems or a stem open failure: fall back to single-file playback.
+            isSingModeActive = false
+            stopStemNodes()
+            vocalStemFile = nil
+            instrumentalStemFile = nil
+            activeFileSampleRate = sampleRate
+            activeFileFrameCount = file.length
+            activeStartFrame = 0
+            activeStartTime = 0
+            if file.length > 0 { duration = Double(file.length) / sampleRate }
         }
         stopNode(deckIdx)
         connectPlayerNode(deckIdx, format: file.processingFormat)
@@ -869,9 +1209,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     private func updatePlaybackTime() {
-        let node = playerNodes[activeDeck]
+        let node: AVAudioPlayerNode = isSingModeActive ? instrumentalPlayerNode : playerNodes[activeDeck]
         if let nodeTime = node.lastRenderTime, let playerTime = node.playerTime(forNodeTime: nodeTime) {
-            let elapsed = Double(playerTime.sampleTime) / max(1, playerTime.sampleRate)
+            let elapsed = max(0, Double(playerTime.sampleTime) / max(1, playerTime.sampleRate))
             let t = activeStartTime + elapsed
             let upper = duration > 0 ? duration : t
             setCurrentTime(max(0, min(t, upper)))
@@ -883,7 +1223,7 @@ final class PlayerEngine: NSObject, ObservableObject {
     }
 
     private func checkTransitions() {
-        guard isPlaying, loadedTrackId != nil, !crossfadeStarted, duration > 0 else { return }
+        guard isPlaying, loadedTrackId != nil, !crossfadeStarted, duration > 0, !isSingModeActive else { return }
         let remaining = duration - currentTime
         guard nextTrackId() != nil else { return }
 
@@ -924,8 +1264,14 @@ final class PlayerEngine: NSObject, ObservableObject {
         } else {
             isPlaying = false
             setCurrentTime(duration)
-            playerNodes[activeDeck].pause()
+            if isSingModeActive {
+                vocalPlayerNode.pause()
+                instrumentalPlayerNode.pause()
+            } else {
+                playerNodes[activeDeck].pause()
+            }
             activeNodeScheduled = false
+            stemNodesScheduled = false
             updateNowPlayingPlaybackState()
         }
     }

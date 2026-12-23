@@ -3,6 +3,7 @@ import Combine
 import AVKit
 import AVFoundation
 
+@MainActor
 struct NowPlayingView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var player: PlayerEngine
@@ -10,6 +11,10 @@ struct NowPlayingView: View {
     @State private var isShowingLyricsFilePicker = false
     @State private var isShowingEqualizer = false
     @State private var lyricsImportError: String?
+    @State private var isShowingStemModelImporter = false
+    @State private var singPreparationTask: Task<Void, Never>?
+    @State private var isPreparingSing = false
+    @State private var singMessage: String?
 
     private var track: Track? { model.currentTrack }
 
@@ -57,6 +62,181 @@ struct NowPlayingView: View {
                 .presentationDetents([.height(500)])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(.ultraThinMaterial)
+        }
+        .sheet(isPresented: $isShowingStemModelImporter) {
+            StemModelDocumentPicker(
+                onPick: { url in
+                    isShowingStemModelImporter = false
+                    handleStemModelPicked(url)
+                },
+                onCancel: { isShowingStemModelImporter = false }
+            )
+            .ignoresSafeArea()
+        }
+        .onChange(of: player.currentTrackId) { _, newId in
+            StemSeparatorService.shared.cancelIfTrackChanged(to: newId)
+            if isPreparingSing {
+                singPreparationTask?.cancel()
+                singPreparationTask = nil
+                StemSeparatorService.shared.cancel()
+                StemModelManager.shared.cancelPreparation()
+                isPreparingSing = false
+            }
+            singMessage = nil
+        }
+    }
+
+    // MARK: Sing mode
+
+    private func handleSingButtonTap() {
+        singMessage = nil
+        if player.isSingModeActive {
+            player.deactivateSingMode()
+            return
+        }
+        guard let track = model.currentTrack else { return }
+        if StemSeparatorService.shared.cachedStems(for: track) != nil {
+            if !player.activateSingMode() {
+                singMessage = "Could not start Sing mode for this song."
+            }
+            return
+        }
+        guard !isPreparingSing else { return }
+        startSingPreparation(for: track)
+    }
+
+    private func startSingPreparationForCurrentTrack() {
+        guard let track = model.currentTrack else { return }
+        if StemSeparatorService.shared.cachedStems(for: track) != nil {
+            _ = player.activateSingMode()
+            return
+        }
+        guard !isPreparingSing else { return }
+        startSingPreparation(for: track)
+    }
+
+    private func cancelSingPreparation() {
+        singPreparationTask?.cancel()
+        singPreparationTask = nil
+        StemSeparatorService.shared.cancel()
+        StemModelManager.shared.cancelPreparation()
+        isPreparingSing = false
+        singMessage = nil
+    }
+
+    private func playableAudioURL(for track: Track) -> URL? {
+        let fm = FileManager.default
+        let primary = model.store.audioURL(for: track)
+        if fm.fileExists(atPath: primary.path) { return primary }
+        let fallback = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Resonance/Audio")
+            .appendingPathComponent(primary.lastPathComponent)
+        if fm.fileExists(atPath: fallback.path) { return fallback }
+        return nil
+    }
+
+    private func startSingPreparation(for track: Track) {
+        guard let audioURL = playableAudioURL(for: track) else {
+            singMessage = "Audio file is missing for \(track.title)."
+            return
+        }
+        singMessage = nil
+        isPreparingSing = true
+        singPreparationTask?.cancel()
+        let separator = StemSeparatorService.shared
+        let modelManager = StemModelManager.shared
+        singPreparationTask = Task { @MainActor in
+            defer {
+                isPreparingSing = false
+                singPreparationTask = nil
+            }
+            do {
+                let modelURL = try await modelManager.ensureModel()
+                try Task.checkCancellation()
+                _ = try await separator.separate(track: track, audioURL: audioURL, modelURL: modelURL).value
+                try Task.checkCancellation()
+                guard model.currentTrack?.id == track.id, player.currentTrackId == track.id else { return }
+                if !player.activateSingMode() {
+                    singMessage = "Could not start Sing mode for this song."
+                }
+            } catch is CancellationError {
+                return
+            } catch let error as StemModelError {
+                if case .noDownloadURL = error {
+                    singMessage = "No vocal model download URL is set. Import an HTDemucs model to use Sing mode."
+                } else if !Task.isCancelled {
+                    singMessage = error.localizedDescription
+                }
+            } catch {
+                if !Task.isCancelled {
+                    singMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    private func handleStemModelPicked(_ url: URL) {
+        singMessage = nil
+        isPreparingSing = true
+        singPreparationTask?.cancel()
+        let modelManager = StemModelManager.shared
+        let separator = StemSeparatorService.shared
+        singPreparationTask = Task { @MainActor in
+            defer {
+                isPreparingSing = false
+                singPreparationTask = nil
+            }
+            do {
+                try Task.checkCancellation()
+                _ = try await modelManager.importModel(from: url)
+                try Task.checkCancellation()
+                guard let track = model.currentTrack, player.currentTrackId == track.id else { return }
+                if separator.cachedStems(for: track) != nil {
+                    if !player.activateSingMode() {
+                        singMessage = "Could not start Sing mode for this song."
+                    }
+                    return
+                }
+                guard let audioURL = playableAudioURL(for: track) else {
+                    singMessage = "Audio file is missing for \(track.title)."
+                    return
+                }
+                let modelURL = try await modelManager.ensureModel()
+                try Task.checkCancellation()
+                _ = try await separator.separate(track: track, audioURL: audioURL, modelURL: modelURL).value
+                try Task.checkCancellation()
+                guard model.currentTrack?.id == track.id, player.currentTrackId == track.id else { return }
+                if !player.activateSingMode() {
+                    singMessage = "Could not start Sing mode for this song."
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled {
+                    singMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func singStatusArea(_ track: Track) -> some View {
+        if player.isSingModeActive {
+            SingVocalSlider()
+        } else if isPreparingSing {
+            SingPreparationPill(
+                modelManager: StemModelManager.shared,
+                separator: StemSeparatorService.shared,
+                onCancel: { cancelSingPreparation() }
+            )
+        } else if let message = singMessage {
+            SingMessagePill(
+                message: message,
+                onImport: { isShowingStemModelImporter = true },
+                onRetry: StemModelManager.shared.hasConfiguredDownloadURL
+                    ? { startSingPreparationForCurrentTrack() }
+                    : nil
+            )
         }
     }
 
@@ -149,6 +329,10 @@ struct NowPlayingView: View {
             }
 
             controlsSection
+                .padding(.top, 10)
+
+            singStatusArea(track)
+                .padding(.horizontal, 24)
                 .padding(.top, 10)
 
             utilityRow(track)
@@ -285,6 +469,7 @@ struct NowPlayingView: View {
             }
             Spacer()
             HStack(spacing: 10) {
+                singButton
                 equalizerButton
                 AirPlayButton()
                     .frame(width: 38, height: 38)
@@ -365,6 +550,29 @@ struct NowPlayingView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(Capsule().fill(Color.white.opacity(0.09)))
+    }
+
+    private var singButton: some View {
+        Button {
+            handleSingButtonTap()
+        } label: {
+            Image(systemName: "music.mic")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(player.isSingModeActive ? Color.accentColor : Color.white.opacity(0.8))
+                .frame(width: 38, height: 38)
+                .background(
+                    Circle().fill(player.isSingModeActive ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.07))
+                )
+                .overlay(
+                    Circle().strokeBorder(
+                        player.isSingModeActive ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.10),
+                        lineWidth: 1
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(player.isSingModeActive ? "Turn off Sing mode" : "Sing mode")
+        .accessibilityHint("Separates vocals and instrumental for karaoke playback")
     }
 
     private var equalizerButton: some View {
@@ -578,6 +786,196 @@ struct NowPlayingView: View {
         }
         .padding(.horizontal, 32)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - Sing controls
+
+@MainActor
+private struct SingVocalSlider: View {
+    @EnvironmentObject private var player: PlayerEngine
+
+    private var percent: Int {
+        Int((max(0, min(1, player.vocalVolume)) * 100).rounded())
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "music.mic")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.accentColor)
+            Text("Vocals")
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+            Slider(
+                value: Binding(
+                    get: { Double(player.vocalVolume) },
+                    set: { player.vocalVolume = Float($0) }
+                ),
+                in: 0...1
+            )
+            .tint(Color.accentColor)
+            .accessibilityLabel("Vocal level")
+            .accessibilityValue("\(percent) percent")
+            Text("\(percent)%")
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.75))
+                .frame(minWidth: 38, alignment: .trailing)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(GlassBackground(cornerRadius: 20))
+        .transition(.opacity.combined(with: .move(edge: .top)))
+    }
+}
+
+@MainActor
+private struct SingPreparationPill: View {
+    @ObservedObject var modelManager: StemModelManager
+    @ObservedObject var separator: StemSeparatorService
+    let onCancel: () -> Void
+
+    private var progress: Double {
+        switch modelManager.state {
+        case .downloading(let value):
+            return value
+        case .compiling:
+            return 0
+        default:
+            return separator.isSeparating ? separator.progress : 0
+        }
+    }
+
+    private var percentText: String? {
+        if separator.isSeparating {
+            return "\(Int((separator.progress * 100).rounded()))%"
+        }
+        if case .downloading(let value) = modelManager.state {
+            return "\(Int((value * 100).rounded()))%"
+        }
+        return nil
+    }
+
+    private var title: String {
+        switch modelManager.state {
+        case .downloading:
+            return "Downloading Vocal Model..."
+        case .compiling:
+            return "Preparing Vocal Model..."
+        case .failed(let message):
+            return message
+        case .ready, .notDownloaded:
+            return separator.isSeparating ? "Separating Vocals..." : "Preparing Vocals..."
+        }
+    }
+
+    private var isIndeterminate: Bool {
+        if modelManager.state == .compiling { return true }
+        return !separator.isSeparating && progress <= 0
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            SingProgressRing(progress: progress, indeterminate: isIndeterminate)
+                .frame(width: 22, height: 22)
+            Text(title)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.88))
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 4)
+            if let percentText {
+                Text(percentText)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.white.opacity(0.6))
+            }
+            Button(action: onCancel) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(Color.white.opacity(0.1)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel Sing mode preparation")
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 9)
+        .padding(.vertical, 8)
+        .background(GlassBackground(cornerRadius: 20))
+    }
+}
+
+private struct SingProgressRing: View {
+    let progress: Double
+    let indeterminate: Bool
+    @State private var rotating = false
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.16), lineWidth: 2.5)
+            Circle()
+                .trim(from: 0, to: indeterminate ? 0.28 : max(0.05, min(1, progress)))
+                .stroke(Color.accentColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .rotationEffect(.degrees(indeterminate && rotating ? 360 : 0))
+                .animation(
+                    indeterminate
+                        ? .linear(duration: 0.9).repeatForever(autoreverses: false)
+                        : .easeOut(duration: 0.2),
+                    value: rotating
+                )
+        }
+        .onAppear {
+            if indeterminate { rotating = true }
+        }
+    }
+}
+
+@MainActor
+private struct SingMessagePill: View {
+    let message: String
+    var onImport: (() -> Void)?
+    var onRetry: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.orange.opacity(0.9))
+            Text(message)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+            Spacer(minLength: 4)
+            if let onImport {
+                Button("Import", action: onImport)
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.white.opacity(0.14)))
+                    .buttonStyle(.plain)
+            }
+            if let onRetry {
+                Button(action: onRetry) {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 28, height: 28)
+                        .background(Circle().fill(Color.white.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Retry")
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(GlassBackground(cornerRadius: 20))
     }
 }
 
