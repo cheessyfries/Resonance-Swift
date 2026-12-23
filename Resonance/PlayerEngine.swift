@@ -98,6 +98,9 @@ final class PlayerEngine: NSObject, ObservableObject {
         try? session.setCategory(.playback, mode: .default, options: [])
         try? session.setActive(true)
         super.init()
+        // Touch the shared separator at launch so it removes leftover
+        // compressed .m4a stems in the background once.
+        _ = StemSeparatorService.shared
         configureEngine()
         configureRemoteCommands()
         configureNotifications()
@@ -580,10 +583,37 @@ final class PlayerEngine: NSObject, ObservableObject {
         stemConnectedFormat = format
     }
 
-    private func openStemFiles(_ stems: StemSeparatorService.StemPaths) -> (vocal: AVAudioFile, instrumental: AVAudioFile)? {
-        guard let vocal = try? AVAudioFile(forReading: stems.vocals),
-              let instrumental = try? AVAudioFile(forReading: stems.instrumental),
-              vocal.length > 0, instrumental.length > 0 else { return nil }
+    private enum StemOpenError: LocalizedError {
+        case unreadable(String, String)
+        case empty(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unreadable(let file, let message):
+                return "Could not read the separated stem file \(file): \(message)"
+            case .empty(let file):
+                return "The separated stem file \(file) is empty."
+            }
+        }
+    }
+
+    /// Opens vocals.caf and instrumental.caf with AVAudioFile. Throws with the
+    /// real CoreAudio error when either file cannot be read.
+    private func openStemFiles(_ stems: StemSeparatorService.StemPaths) throws -> (vocal: AVAudioFile, instrumental: AVAudioFile) {
+        let vocal: AVAudioFile
+        let instrumental: AVAudioFile
+        do {
+            vocal = try AVAudioFile(forReading: stems.vocals)
+        } catch {
+            throw StemOpenError.unreadable(stems.vocals.lastPathComponent, error.localizedDescription)
+        }
+        do {
+            instrumental = try AVAudioFile(forReading: stems.instrumental)
+        } catch {
+            throw StemOpenError.unreadable(stems.instrumental.lastPathComponent, error.localizedDescription)
+        }
+        guard vocal.length > 0 else { throw StemOpenError.empty(stems.vocals.lastPathComponent) }
+        guard instrumental.length > 0 else { throw StemOpenError.empty(stems.instrumental.lastPathComponent) }
         return (vocal, instrumental)
     }
 
@@ -763,9 +793,19 @@ final class PlayerEngine: NSObject, ObservableObject {
     @discardableResult
     func activateSingMode() -> Bool {
         guard let track = track(withId: currentTrackId) else { return false }
+        // cachedStems validates both .caf stems and removes a corrupt folder.
         guard let stems = StemSeparatorService.shared.cachedStems(for: track) else { return false }
         if isSingModeActive { return true }
-        guard let files = openStemFiles(stems) else { return false }
+        let files: (vocal: AVAudioFile, instrumental: AVAudioFile)
+        do {
+            files = try openStemFiles(stems)
+        } catch {
+            // Never surface the CoreAudio read error. Delete the bad stems and
+            // keep normal playback running; a mic tap will separate again.
+            NSLog("[Sing] %@", error.localizedDescription)
+            StemSeparatorService.shared.deleteStemCache(for: track)
+            return false
+        }
         let timestamp = exactCurrentTimestamp()
         let wasPlaying = isPlaying
         cancelStandby()
@@ -1098,17 +1138,23 @@ final class PlayerEngine: NSObject, ObservableObject {
         instrumentalStemFile = nil
         activeNodeScheduled = false
         if isSingModeActive {
-            if let stems = StemSeparatorService.shared.cachedStems(for: track),
-               let files = openStemFiles(stems) {
-                stopNode(deckIdx)
-                let started = startDualStemPlayback(files: files, at: 0, autoplay: autoplay)
-                if started {
-                    if autoplay && isPlaying { onTrackPlayed?(trackId) }
-                    updateNowPlaying()
-                    return
+            if let stems = StemSeparatorService.shared.cachedStems(for: track) {
+                do {
+                    let files = try openStemFiles(stems)
+                    stopNode(deckIdx)
+                    let started = startDualStemPlayback(files: files, at: 0, autoplay: autoplay)
+                    if started {
+                        if autoplay && isPlaying { onTrackPlayed?(trackId) }
+                        updateNowPlaying()
+                        return
+                    }
+                } catch {
+                    // Bad stem files: remove them and fall back to normal playback.
+                    NSLog("[Sing] %@", error.localizedDescription)
+                    StemSeparatorService.shared.deleteStemCache(for: track)
                 }
             }
-            // No cached stems or a stem open failure: fall back to single-file playback.
+            // No usable cached stems: fall back cleanly to single-file playback.
             isSingModeActive = false
             stopStemNodes()
             vocalStemFile = nil

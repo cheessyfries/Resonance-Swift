@@ -6,11 +6,16 @@ import CryptoKit
 
 /// Chunked on-device HTDemucs stem separation.
 /// Runs one Core ML segment at a time with 25% overlap and a linear triangle
-/// crossfade window, writes vocals.m4a and instrumental.m4a to
-/// Caches/Stems/<trackHash>/ with -6 dB headroom, and reports progress on the
-/// main actor. One shared instance is used by the player and Now Playing.
+/// crossfade window, writes uncompressed Linear PCM Float32 vocals.caf and
+/// instrumental.caf to Caches/Stems/<trackHash>/ with -6 dB headroom, and
+/// reports progress on the main actor. One shared instance is used by the
+/// player and Now Playing.
 final class StemSeparatorService: ObservableObject {
     static let shared = StemSeparatorService()
+
+    static let vocalFileName = "vocals.caf"
+    static let instrumentalFileName = "instrumental.caf"
+    static let minimumStemSize: Int64 = 4096
 
     struct StemPaths: Equatable {
         let vocals: URL
@@ -24,13 +29,32 @@ final class StemSeparatorService: ObservableObject {
 
     private var currentTask: Task<StemPaths, Error>?
 
-    private init() {}
+    private init() {
+        Self.purgeLegacyCompressedStems()
+    }
 
     // MARK: Cache paths
 
     static var stemsRoot: URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         return caches.appendingPathComponent("Stems", isDirectory: true)
+    }
+
+    /// Startup cleanup: remove every leftover .m4a stem in Caches/Stems and
+    /// all subfolders. .caf stems stay and go through isValidStemFile first.
+    private static func purgeLegacyCompressedStems() {
+        let root = stemsRoot
+        Task.detached(priority: .utility) {
+            let fm = FileManager.default
+            guard let enumerator = fm.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) else { return }
+            for case let url as URL in enumerator where url.pathExtension.lowercased() == "m4a" {
+                try? fm.removeItem(at: url)
+            }
+        }
     }
 
     func trackHash(for track: Track) -> String {
@@ -43,21 +67,52 @@ final class StemSeparatorService: ObservableObject {
         Self.stemsRoot.appendingPathComponent(trackHash(for: track), isDirectory: true)
     }
 
+    /// Shared stem check used by both the separator and the player. A stem is
+    /// valid when it exists, is larger than 4096 bytes, and opens with
+    /// AVAudioFile with length > 0. The file is closed right away.
+    static func isValidStemFile(at url: URL) -> Bool {
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDirectory), !isDirectory.boolValue else {
+            return false
+        }
+        guard let attributes = try? fm.attributesOfItem(atPath: url.path),
+              let size = (attributes[.size] as? NSNumber)?.int64Value,
+              size > minimumStemSize else {
+            return false
+        }
+        do {
+            let file = try AVAudioFile(forReading: url)
+            return file.length > 0
+        } catch {
+            return false
+        }
+    }
+
+    /// Returns cached .caf stems only when both pass validation. A missing,
+    /// empty, too-small or unreadable stem deletes the whole track stem folder
+    /// so separation runs again cleanly.
     func cachedStems(for track: Track) -> StemPaths? {
         let dir = stemsDirectory(for: track)
-        let fm = FileManager.default
-        let candidates: [(String, String)] = [
-            ("vocals.m4a", "instrumental.m4a"),
-            ("vocals.caf", "instrumental.caf")
-        ]
-        for (vocalName, instrumentalName) in candidates {
-            let vocals = dir.appendingPathComponent(vocalName)
-            let instrumental = dir.appendingPathComponent(instrumentalName)
-            if fm.fileExists(atPath: vocals.path), fm.fileExists(atPath: instrumental.path) {
-                return StemPaths(vocals: vocals, instrumental: instrumental, directory: dir)
-            }
+        let vocals = dir.appendingPathComponent(Self.vocalFileName)
+        let instrumental = dir.appendingPathComponent(Self.instrumentalFileName)
+        if Self.isValidStemFile(at: vocals) && Self.isValidStemFile(at: instrumental) {
+            return StemPaths(vocals: vocals, instrumental: instrumental, directory: dir)
         }
+        deleteStemDirectory(dir)
         return nil
+    }
+
+    func deleteStemCache(for track: Track) {
+        deleteStemDirectory(stemsDirectory(for: track))
+    }
+
+    private func deleteStemDirectory(_ directory: URL) {
+        let fm = FileManager.default
+        var isDirectory: ObjCBool = false
+        if fm.fileExists(atPath: directory.path, isDirectory: &isDirectory), isDirectory.boolValue {
+            try? fm.removeItem(at: directory)
+        }
     }
 
     // MARK: Separation task control
@@ -144,7 +199,8 @@ private enum StemSeparationWorker {
         case emptyAudio
         case missingInput
         case invalidOutput
-        case audioExportFailed
+        case stemWriteFailed(String)
+        case stemReadFailed(String)
         case cancelled
 
         var errorDescription: String? {
@@ -152,7 +208,10 @@ private enum StemSeparationWorker {
             case .emptyAudio: return "The audio track is empty."
             case .missingInput: return "The model has no audio input."
             case .invalidOutput: return "The model output does not contain four stems."
-            case .audioExportFailed: return "Could not write the separated stems."
+            case .stemWriteFailed(let message):
+                return "Could not write the separated stem files: \(message)"
+            case .stemReadFailed(let message):
+                return "Could not read the audio input for stem separation: \(message)"
             case .cancelled: return "Separation was cancelled."
             }
         }
@@ -173,7 +232,12 @@ private enum StemSeparationWorker {
         let fm = FileManager.default
         try fm.createDirectory(at: destination, withIntermediateDirectories: true)
 
-        let pcm = try readStereoPCM(url: audioURL)
+        let pcm: (left: [Float], right: [Float])
+        do {
+            pcm = try readStereoPCM(url: audioURL)
+        } catch {
+            throw WorkerError.stemReadFailed("\(audioURL.lastPathComponent): \(error.localizedDescription)")
+        }
         let total = pcm.left.count
         guard total > 0, pcm.right.count == total else { throw WorkerError.emptyAudio }
 
@@ -194,116 +258,165 @@ private enum StemSeparationWorker {
         let outputPlan = try readOutputPlan(model: model, fallbackSegment: segment)
         let totalChunks = max(1, Int((Double(total) / Double(step)).rounded(.up)))
 
-        let vocalWriter = try StemAudioWriter(directory: destination, baseName: "vocals")
-        let instrumentalWriter = try StemAudioWriter(directory: destination, baseName: "instrumental")
-
-        var pendingVocalL = [Float]()
-        var pendingVocalR = [Float]()
-        var pendingInstL = [Float]()
-        var pendingInstR = [Float]()
-        var didWriteAtLeastOneChunk = false
-        progress(0)
-
-        var chunkIndex = 0
-        var start = 0
-        while start < total {
-            try Task.checkCancellation()
-            // Keep the input array, the prediction and its large output
-            // MLMultiArray plus Metal buffers in one pool so they are freed
-            // after every chunk. Only the copied Float stems leave the pool.
-            let frames: StemFrames = try autoreleasepool {
-                let inputArray = try makeInputArray(
-                    plan: inputPlan,
-                    left: pcm.left,
-                    right: pcm.right,
-                    start: start,
-                    segment: segment
-                )
-                let provider = try MLDictionaryFeatureProvider(dictionary: [
-                    inputPlan.name: MLFeatureValue(multiArray: inputArray)
-                ])
-                let prediction = try model.prediction(from: provider)
-                return try extractStems(
-                    plan: outputPlan,
-                    prediction: prediction,
-                    segment: segment
-                )
-            }
-
-            let isLast = (start + step) >= total
-            let finalCount = min(max(0, total - start), isLast ? (total - start) : step)
-            guard finalCount > 0 else { break }
-
-            // Finalized output for this chunk: head crossfade with the previous
-            // chunk tail, then the chunk middle. Values are exported with -6 dB.
-            var outVocalL = [Float](repeating: 0, count: finalCount)
-            var outVocalR = [Float](repeating: 0, count: finalCount)
-            var outInstL = [Float](repeating: 0, count: finalCount)
-            var outInstR = [Float](repeating: 0, count: finalCount)
-
-            for i in 0..<finalCount {
-                var vL = frames.vocal.left[i]
-                var vR = frames.vocal.right[i]
-                var iL = frames.instrumental.left[i]
-                var iR = frames.instrumental.right[i]
-                if start > 0 && i < overlap && pendingVocalL.count == overlap {
-                    let wIn = Float(i) / Float(overlap)
-                    vL = pendingVocalL[i] + vL * wIn
-                    vR = pendingVocalR[i] + vR * wIn
-                    iL = pendingInstL[i] + iL * wIn
-                    iR = pendingInstR[i] + iR * wIn
-                }
-                let headroom: Float = 0.5 // -6 dB before export
-                outVocalL[i] = vL * headroom
-                outVocalR[i] = vR * headroom
-                outInstL[i] = iL * headroom
-                outInstR[i] = iR * headroom
-            }
-            try vocalWriter.write(left: outVocalL, right: outVocalR)
-            try instrumentalWriter.write(left: outInstL, right: outInstR)
-            didWriteAtLeastOneChunk = true
-
-            if !isLast {
-                pendingVocalL = [Float](repeating: 0, count: overlap)
-                pendingVocalR = [Float](repeating: 0, count: overlap)
-                pendingInstL = [Float](repeating: 0, count: overlap)
-                pendingInstR = [Float](repeating: 0, count: overlap)
-                let tailStart = segment - overlap
-                for j in 0..<overlap {
-                    let src = tailStart + j
-                    guard src < frames.vocal.left.count, src < frames.instrumental.left.count else { continue }
-                    let wOut = Float(overlap - j) / Float(overlap)
-                    pendingVocalL[j] = frames.vocal.left[src] * wOut
-                    pendingVocalR[j] = frames.vocal.right[src] * wOut
-                    pendingInstL[j] = frames.instrumental.left[src] * wOut
-                    pendingInstR[j] = frames.instrumental.right[src] * wOut
-                }
-            } else {
-                pendingVocalL = []
-                pendingVocalR = []
-                pendingInstL = []
-                pendingInstR = []
-            }
-
-            chunkIndex += 1
-            let fraction = Double(min(total, start + finalCount)) / Double(total)
-            progress(min(1, max(0, fraction)))
-            start += step
-            if chunkIndex > totalChunks + 2 { break }
+        let vocalFinalURL = destination.appendingPathComponent(StemSeparatorService.vocalFileName)
+        let instrumentalFinalURL = destination.appendingPathComponent(StemSeparatorService.instrumentalFileName)
+        let vocalTempURL = destination.appendingPathComponent("vocals.tmp.caf")
+        let instrumentalTempURL = destination.appendingPathComponent("instrumental.tmp.caf")
+        try? fm.removeItem(at: vocalTempURL)
+        try? fm.removeItem(at: instrumentalTempURL)
+        let vocalWriter: StemAudioWriter
+        let instrumentalWriter: StemAudioWriter
+        do {
+            vocalWriter = try StemAudioWriter(directory: destination, baseName: "vocals")
+            instrumentalWriter = try StemAudioWriter(directory: destination, baseName: "instrumental")
+        } catch {
+            try? fm.removeItem(at: vocalTempURL)
+            try? fm.removeItem(at: instrumentalTempURL)
+            throw error
         }
 
-        guard didWriteAtLeastOneChunk else { throw WorkerError.emptyAudio }
-        let vocalURL = vocalWriter.finish()
-        let instrumentalURL = instrumentalWriter.finish()
-        progress(1)
-        if fm.fileExists(atPath: vocalURL.path), fm.fileExists(atPath: instrumentalURL.path) {
+        do {
+            var pendingVocalL = [Float]()
+            var pendingVocalR = [Float]()
+            var pendingInstL = [Float]()
+            var pendingInstR = [Float]()
+            var didWriteAtLeastOneChunk = false
+            progress(0)
+
+            var chunkIndex = 0
+            var start = 0
+            while start < total {
+                try Task.checkCancellation()
+                // Keep the input array, the prediction and its large output
+                // MLMultiArray plus Metal buffers in one pool so they are freed
+                // after every chunk. Only the copied Float stems leave the pool.
+                let frames: StemFrames = try autoreleasepool {
+                    let inputArray = try makeInputArray(
+                        plan: inputPlan,
+                        left: pcm.left,
+                        right: pcm.right,
+                        start: start,
+                        segment: segment
+                    )
+                    let provider = try MLDictionaryFeatureProvider(dictionary: [
+                        inputPlan.name: MLFeatureValue(multiArray: inputArray)
+                    ])
+                    let prediction = try model.prediction(from: provider)
+                    return try extractStems(
+                        plan: outputPlan,
+                        prediction: prediction,
+                        segment: segment
+                    )
+                }
+
+                let isLast = (start + step) >= total
+                let finalCount = min(max(0, total - start), isLast ? (total - start) : step)
+                guard finalCount > 0 else { break }
+
+                // Finalized output for this chunk: head crossfade with the previous
+                // chunk tail, then the chunk middle. Values are exported with -6 dB.
+                var outVocalL = [Float](repeating: 0, count: finalCount)
+                var outVocalR = [Float](repeating: 0, count: finalCount)
+                var outInstL = [Float](repeating: 0, count: finalCount)
+                var outInstR = [Float](repeating: 0, count: finalCount)
+
+                for i in 0..<finalCount {
+                    var vL = frames.vocal.left[i]
+                    var vR = frames.vocal.right[i]
+                    var iL = frames.instrumental.left[i]
+                    var iR = frames.instrumental.right[i]
+                    if start > 0 && i < overlap && pendingVocalL.count == overlap {
+                        let wIn = Float(i) / Float(overlap)
+                        vL = pendingVocalL[i] + vL * wIn
+                        vR = pendingVocalR[i] + vR * wIn
+                        iL = pendingInstL[i] + iL * wIn
+                        iR = pendingInstR[i] + iR * wIn
+                    }
+                    let headroom: Float = 0.5 // -6 dB before export
+                    outVocalL[i] = vL * headroom
+                    outVocalR[i] = vR * headroom
+                    outInstL[i] = iL * headroom
+                    outInstR[i] = iR * headroom
+                }
+                try vocalWriter.write(left: outVocalL, right: outVocalR)
+                try instrumentalWriter.write(left: outInstL, right: outInstR)
+                didWriteAtLeastOneChunk = true
+
+                if !isLast {
+                    pendingVocalL = [Float](repeating: 0, count: overlap)
+                    pendingVocalR = [Float](repeating: 0, count: overlap)
+                    pendingInstL = [Float](repeating: 0, count: overlap)
+                    pendingInstR = [Float](repeating: 0, count: overlap)
+                    let tailStart = segment - overlap
+                    for j in 0..<overlap {
+                        let src = tailStart + j
+                        guard src < frames.vocal.left.count, src < frames.instrumental.left.count else { continue }
+                        let wOut = Float(overlap - j) / Float(overlap)
+                        pendingVocalL[j] = frames.vocal.left[src] * wOut
+                        pendingVocalR[j] = frames.vocal.right[src] * wOut
+                        pendingInstL[j] = frames.instrumental.left[src] * wOut
+                        pendingInstR[j] = frames.instrumental.right[src] * wOut
+                    }
+                } else {
+                    pendingVocalL = []
+                    pendingVocalR = []
+                    pendingInstL = []
+                    pendingInstR = []
+                }
+
+                chunkIndex += 1
+                let fraction = Double(min(total, start + finalCount)) / Double(total)
+                progress(min(1, max(0, fraction)))
+                start += step
+                if chunkIndex > totalChunks + 2 { break }
+            }
+
+            guard didWriteAtLeastOneChunk else { throw WorkerError.emptyAudio }
+
+            // Close both AVAudioFiles so headers and audio data are finalized
+            // before the temporary files move to their final names.
+            vocalWriter.close()
+            instrumentalWriter.close()
+            try Task.checkCancellation()
+
+            let vocalURL = try commitStem(from: vocalTempURL, to: vocalFinalURL)
+            let instrumentalURL: URL
+            do {
+                instrumentalURL = try commitStem(from: instrumentalTempURL, to: instrumentalFinalURL)
+            } catch {
+                try? fm.removeItem(at: vocalURL)
+                throw error
+            }
+            progress(1)
             return StemSeparatorService.StemPaths(
                 vocals: vocalURL,
                 instrumental: instrumentalURL,
                 directory: destination
             )
+        } catch {
+            vocalWriter.close()
+            instrumentalWriter.close()
+            try? fm.removeItem(at: vocalTempURL)
+            try? fm.removeItem(at: instrumentalTempURL)
+            try? fm.removeItem(at: vocalFinalURL)
+            try? fm.removeItem(at: instrumentalFinalURL)
+            throw error
         }
-        throw StemModelError.modelNotFound
+    }
+
+    private static func commitStem(from tempURL: URL, to finalURL: URL) throws -> URL {
+        let fm = FileManager.default
+        do {
+            if fm.fileExists(atPath: finalURL.path) {
+                try fm.removeItem(at: finalURL)
+            }
+            try fm.moveItem(at: tempURL, to: finalURL)
+            return finalURL
+        } catch {
+            throw WorkerError.stemWriteFailed(
+                "Could not save \(finalURL.lastPathComponent): \(error.localizedDescription)"
+            )
+        }
     }
 
     // MARK: PCM reading
@@ -540,52 +653,39 @@ private enum StemSeparationWorker {
 
     // MARK: Audio file writer
 
+    /// Writes uncompressed 44.1 kHz stereo Linear PCM Float32 audio to a
+    /// temporary .caf file. The writer never touches the final .caf path.
     private final class StemAudioWriter {
         private var file: AVAudioFile?
-        private let url: URL
+        let tempURL: URL
+        let finalURL: URL
         private let format: AVAudioFormat
 
         init(directory: URL, baseName: String) throws {
             let fm = FileManager.default
-            let m4aURL = directory.appendingPathComponent("\(baseName).m4a")
-            let cafURL = directory.appendingPathComponent("\(baseName).caf")
-            try? fm.removeItem(at: m4aURL)
-            try? fm.removeItem(at: cafURL)
-            let aacSettings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: 44_100.0,
-                AVNumberOfChannelsKey: 2,
-                AVEncoderBitRateKey: 256_000
-            ]
-            if let aacFile = try? AVAudioFile(
-                forWriting: m4aURL,
-                settings: aacSettings,
-                commonFormat: .pcmFormatFloat32,
-                interleaved: false
-            ) {
-                file = aacFile
-                url = m4aURL
-                format = aacFile.processingFormat
-                return
+            let temp = directory.appendingPathComponent("\(baseName).tmp.caf")
+            let final = directory.appendingPathComponent("\(baseName).caf")
+            try? fm.removeItem(at: temp)
+            guard let format = AVAudioFormat(standardFormatWithSampleRate: StemSeparationWorker.sampleRate, channels: 2) else {
+                throw WorkerError.stemWriteFailed("Could not create the stem audio format.")
             }
-            try? fm.removeItem(at: m4aURL)
-            let cafSettings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatLinearPCM,
-                AVSampleRateKey: 44_100.0,
-                AVNumberOfChannelsKey: 2,
-                AVLinearPCMBitDepthKey: 32,
-                AVLinearPCMIsFloatKey: true,
-                AVLinearPCMIsBigEndianKey: false
-            ]
-            let cafFile = try AVAudioFile(
-                forWriting: cafURL,
-                settings: cafSettings,
-                commonFormat: .pcmFormatFloat32,
-                interleaved: false
-            )
-            file = cafFile
-            url = cafURL
-            format = cafFile.processingFormat
+            do {
+                let cafFile = try AVAudioFile(
+                    forWriting: temp,
+                    settings: format.settings,
+                    commonFormat: .pcmFormatFloat32,
+                    interleaved: false
+                )
+                self.file = cafFile
+                self.format = format
+                self.tempURL = temp
+                self.finalURL = final
+            } catch {
+                try? fm.removeItem(at: temp)
+                throw WorkerError.stemWriteFailed(
+                    "Could not create \(temp.lastPathComponent): \(error.localizedDescription)"
+                )
+            }
         }
 
         func write(left: [Float], right: [Float]) throws {
@@ -596,27 +696,38 @@ private enum StemSeparationWorker {
                 pcmFormat: format,
                 frameCapacity: AVAudioFrameCount(frames)
             ) else {
-                throw WorkerError.audioExportFailed
+                throw WorkerError.stemWriteFailed("Could not allocate an audio buffer.")
             }
             buffer.frameLength = AVAudioFrameCount(frames)
-            if let channels = buffer.floatChannelData {
-                left.withUnsafeBufferPointer { src in
-                    if let base = src.baseAddress {
-                        channels[0].update(from: base, count: frames)
-                    }
-                }
-                right.withUnsafeBufferPointer { src in
-                    if let base = src.baseAddress {
-                        channels[1].update(from: base, count: frames)
-                    }
+            guard let channels = buffer.floatChannelData else {
+                throw WorkerError.stemWriteFailed("Could not access the audio buffer channels.")
+            }
+            left.withUnsafeBufferPointer { src in
+                if let base = src.baseAddress {
+                    channels[0].update(from: base, count: frames)
                 }
             }
-            try file.write(from: buffer)
+            right.withUnsafeBufferPointer { src in
+                if let base = src.baseAddress {
+                    channels[1].update(from: base, count: frames)
+                }
+            }
+            do {
+                try file.write(from: buffer)
+            } catch {
+                throw WorkerError.stemWriteFailed(
+                    "Could not write \(tempURL.lastPathComponent): \(error.localizedDescription)"
+                )
+            }
         }
 
-        func finish() -> URL {
+        /// Releases the AVAudioFile so its header and audio data are finalized.
+        func close() {
             file = nil
-            return url
+        }
+
+        deinit {
+            file = nil
         }
     }
 

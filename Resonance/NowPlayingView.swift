@@ -96,9 +96,7 @@ struct NowPlayingView: View {
         }
         guard let track = model.currentTrack else { return }
         if StemSeparatorService.shared.cachedStems(for: track) != nil {
-            if !player.activateSingMode() {
-                singMessage = singModeStartFailureMessage(for: track)
-            }
+            activateCachedSingMode(for: track)
             return
         }
         guard !isPreparingSing else { return }
@@ -108,13 +106,23 @@ struct NowPlayingView: View {
     private func startSingPreparationForCurrentTrack() {
         guard let track = model.currentTrack else { return }
         if StemSeparatorService.shared.cachedStems(for: track) != nil {
-            if !player.activateSingMode() {
-                singMessage = singModeStartFailureMessage(for: track)
-            }
+            activateCachedSingMode(for: track)
             return
         }
         guard !isPreparingSing else { return }
         startSingPreparation(for: track)
+    }
+
+    /// Tries cached stems first. If the stems were removed as corrupt during
+    /// the start attempt, run separation again instead of showing an error.
+    private func activateCachedSingMode(for track: Track) {
+        if player.activateSingMode() { return }
+        if StemSeparatorService.shared.cachedStems(for: track) == nil {
+            guard !isPreparingSing else { return }
+            startSingPreparation(for: track)
+        } else {
+            singMessage = singModeStartFailureMessage(for: track)
+        }
     }
 
     /// Builds a readable Sing mode failure message that includes the real
@@ -128,11 +136,11 @@ struct NowPlayingView: View {
                 let vocal = try AVAudioFile(forReading: stems.vocals)
                 let instrumental = try AVAudioFile(forReading: stems.instrumental)
                 if vocal.length == 0 || instrumental.length == 0 {
-                    return "Could not start Sing mode: a separated stem file is empty."
+                    return "Could not start Sing mode: stem read problem: a separated stem file is empty."
                 }
                 return "Could not start Sing mode: the audio engine could not schedule the stem playback."
             } catch {
-                return "Could not start Sing mode: \(error.localizedDescription)"
+                return "Could not start Sing mode: stem read problem: \(error.localizedDescription)"
             }
         }
         return "Could not start Sing mode: the separated stem files were not found."
@@ -209,9 +217,7 @@ struct NowPlayingView: View {
                 try Task.checkCancellation()
                 guard let track = model.currentTrack, player.currentTrackId == track.id else { return }
                 if separator.cachedStems(for: track) != nil {
-                    if !player.activateSingMode() {
-                        singMessage = singModeStartFailureMessage(for: track)
-                    }
+                    activateCachedSingMode(for: track)
                     return
                 }
                 guard let audioURL = playableAudioURL(for: track) else {
