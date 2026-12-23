@@ -180,23 +180,22 @@ private enum StemSeparationWorker {
         let configuration = StemModelManager.makeModelConfiguration()
         let model: MLModel
         do {
-            model = try MLModel(contentsOf: modelURL, configuration: configuration)
+            model = try autoreleasepool {
+                try MLModel(contentsOf: modelURL, configuration: configuration)
+            }
         } catch {
-            throw StemModelError.compilationFailed(error.localizedDescription)
+            throw StemModelError.loadFailed(error.localizedDescription)
         }
 
         let inputPlan = try readInputPlan(model: model)
-        let segment = max(1, inputPlan.segmentSamples)
+        let segment = max(1, inputPlan.sampleCount)
         let overlap = max(1, segment / 4)
         let step = max(1, segment - overlap)
-        let outputPlan = try readOutputPlan(model: model)
+        let outputPlan = try readOutputPlan(model: model, fallbackSegment: segment)
         let totalChunks = max(1, Int((Double(total) / Double(step)).rounded(.up)))
 
         let vocalWriter = try StemAudioWriter(directory: destination, baseName: "vocals")
         let instrumentalWriter = try StemAudioWriter(directory: destination, baseName: "instrumental")
-        let padding = max(0, segment - total)
-        let paddedLeft = padding > 0 ? pcm.left + [Float](repeating: 0, count: padding) : pcm.left
-        let paddedRight = padding > 0 ? pcm.right + [Float](repeating: 0, count: padding) : pcm.right
 
         var pendingVocalL = [Float]()
         var pendingVocalR = [Float]()
@@ -209,22 +208,27 @@ private enum StemSeparationWorker {
         var start = 0
         while start < total {
             try Task.checkCancellation()
-            let inputArray = try makeInputArray(
-                plan: inputPlan,
-                left: paddedLeft,
-                right: paddedRight,
-                start: start,
-                segment: segment
-            )
-            let provider = try MLDictionaryFeatureProvider(dictionary: [
-                inputPlan.name: MLFeatureValue(multiArray: inputArray)
-            ])
-            let prediction = try model.prediction(from: provider)
-            let frames = try extractStems(
-                plan: outputPlan,
-                prediction: prediction,
-                segment: segment
-            )
+            // Keep the input array, the prediction and its large output
+            // MLMultiArray plus Metal buffers in one pool so they are freed
+            // after every chunk. Only the copied Float stems leave the pool.
+            let frames: StemFrames = try autoreleasepool {
+                let inputArray = try makeInputArray(
+                    plan: inputPlan,
+                    left: pcm.left,
+                    right: pcm.right,
+                    start: start,
+                    segment: segment
+                )
+                let provider = try MLDictionaryFeatureProvider(dictionary: [
+                    inputPlan.name: MLFeatureValue(multiArray: inputArray)
+                ])
+                let prediction = try model.prediction(from: provider)
+                return try extractStems(
+                    plan: outputPlan,
+                    prediction: prediction,
+                    segment: segment
+                )
+            }
 
             let isLast = (start + step) >= total
             let finalCount = min(max(0, total - start), isLast ? (total - start) : step)
@@ -375,95 +379,85 @@ private enum StemSeparationWorker {
 
     // MARK: Model input/output descriptions
 
+    private static let inputFeatureName = "audio"
+    private static let outputFeatureName = "sources"
+    private static let defaultSegmentSamples = 441_000
+
     private struct InputPlan {
         let name: String
         let shape: [Int]
-        let dataType: MLMultiArrayDataType
-        let channelAxis: Int
-        let sampleAxis: Int
-        let segmentSamples: Int
+        let sampleCount: Int
     }
 
+    /// Contract: input "audio" with shape [1, 2, 441000] and Float32.
+    /// If the model reports a different segment size, use that size.
     private static func readInputPlan(model: MLModel) throws -> InputPlan {
         let descriptions = model.modelDescription.inputDescriptionsByName
-        let entry = descriptions.first(where: { $0.value.type == .multiArray })
-            ?? descriptions.first
-        guard let entry else { throw WorkerError.missingInput }
-        let description = entry.value
-        var shape = [1, 2, 343_980]
-        var dataType: MLMultiArrayDataType = .float32
-        if let constraint = description.multiArrayConstraint {
-            shape = constraint.shape.map { max(1, $0.intValue) }
-            dataType = constraint.dataType
-        }
-        if shape.isEmpty { shape = [1, 2, 343_980] }
-        let channelAxis: Int
-        let sampleAxis: Int
-        if shape.count == 1 {
-            channelAxis = 0
-            sampleAxis = 0
+        let entry: (key: String, value: MLFeatureDescription)
+        if let audio = descriptions[inputFeatureName] {
+            entry = (inputFeatureName, audio)
+        } else if let first = descriptions.first(where: { $0.value.type == .multiArray }) {
+            entry = (first.key, first.value)
         } else {
-            let maxAxis = shape.enumerated().max(by: { $0.element < $1.element })?.offset ?? (shape.count - 1)
-            sampleAxis = maxAxis == 0 ? shape.count - 1 : maxAxis
-            if let twoAxis = shape.indices.first(where: { $0 != sampleAxis && shape[$0] == 2 }) {
-                channelAxis = twoAxis
-            } else if shape.count >= 2 {
-                channelAxis = sampleAxis == 1 ? 0 : 1
-            } else {
-                channelAxis = 0
+            throw WorkerError.missingInput
+        }
+        var segment = defaultSegmentSamples
+        if let constraint = entry.value.multiArrayConstraint {
+            let reported = constraint.shape.map { $0.intValue }
+            if reported.count >= 3 {
+                let nonBatchAxes = reported.indices.filter { $0 != 0 && reported[$0] > 0 }
+                if let sampleAxis = nonBatchAxes.max(by: { reported[$0] < reported[$1] }) {
+                    segment = max(1, reported[sampleAxis])
+                }
+            } else if let largest = reported.max(), largest > 0 {
+                segment = largest
             }
         }
-        let segment = shape[sampleAxis]
         return InputPlan(
             name: entry.key,
-            shape: shape,
-            dataType: dataType,
-            channelAxis: channelAxis,
-            sampleAxis: sampleAxis,
-            segmentSamples: segment
+            shape: [1, 2, segment],
+            sampleCount: segment
         )
     }
 
-    private struct OutputAccessor {
-        let array: MLMultiArray
-        let dataType: MLMultiArrayDataType
-        let baseOffset: Int
-        let channelStride: Int
-        let sampleStride: Int
-        let hasChannelAxis: Bool
-
-        func value(sample: Int, channel: Int) -> Float {
-            let ch = hasChannelAxis ? channel : 0
-            let offset = baseOffset + sample * sampleStride + ch * channelStride
-            switch dataType {
-            case .float32:
-                return array.dataPointer.assumingMemoryBound(to: Float.self)[offset]
-            case .double:
-                return Float(array.dataPointer.assumingMemoryBound(to: Double.self)[offset])
-            case .float16:
-                return Float(array.dataPointer.assumingMemoryBound(to: Float16.self)[offset])
-            case .int32:
-                return Float(array.dataPointer.assumingMemoryBound(to: Int32.self)[offset])
-            default:
-                return 0
-            }
-        }
-    }
-
-    private struct OutputDescriptor {
+    private struct OutputPlan {
         let name: String
         let shape: [Int]
-        let dataType: MLMultiArrayDataType
+        let stemAxis: Int
+        let channelAxis: Int
+        let sampleAxis: Int
     }
 
-    private struct OutputPlan {
-        enum Kind {
-            case named([String: String])
-            case combined(String)
-            case ordered([String])
+    /// Contract: output "sources" with shape [1, 4, 2, 441000] and Float32,
+    /// ordered [vocals, drums, bass, other].
+    private static func readOutputPlan(model: MLModel, fallbackSegment: Int) throws -> OutputPlan {
+        let descriptions = model.modelDescription.outputDescriptionsByName
+        let entry: (key: String, value: MLFeatureDescription)
+        if let sources = descriptions[outputFeatureName] {
+            entry = (outputFeatureName, sources)
+        } else if let match = descriptions.first(where: {
+            $0.value.multiArrayConstraint?.shape.contains(where: { $0.intValue == 4 }) == true
+        }) {
+            entry = (match.key, match.value)
+        } else {
+            throw WorkerError.invalidOutput
         }
-        let kind: Kind
-        let descriptors: [String: OutputDescriptor]
+        let shape = entry.value.multiArrayConstraint?.shape.map { $0.intValue }
+            ?? [1, 4, 2, fallbackSegment]
+        guard let stemAxis = shape.firstIndex(of: 4) else { throw WorkerError.invalidOutput }
+        guard let channelAxis = shape.indices.first(where: { $0 != stemAxis && shape[$0] == 2 }) else {
+            throw WorkerError.invalidOutput
+        }
+        let sampleAxis = shape.indices
+            .filter { $0 != stemAxis && $0 != channelAxis }
+            .max(by: { shape[$0] < shape[$1] }) ?? (shape.count - 1)
+        return OutputPlan(
+            name: entry.key,
+            shape: shape,
+            stemAxis: stemAxis,
+            channelAxis: channelAxis,
+            sampleAxis: sampleAxis
+        )
     }
 
     private struct StemFrames {
@@ -471,76 +465,39 @@ private enum StemSeparationWorker {
         let instrumental: StereoChunk
     }
 
-    private static func readOutputPlan(model: MLModel) throws -> OutputPlan {
-        let descriptions = model.modelDescription.outputDescriptionsByName
-        var descriptors: [String: OutputDescriptor] = [:]
-        var arrayNames: [String] = []
-        for (name, description) in descriptions {
-            guard let constraint = description.multiArrayConstraint else { continue }
-            descriptors[name] = OutputDescriptor(
-                name: name,
-                shape: constraint.shape.map { max(1, $0.intValue) },
-                dataType: constraint.dataType
-            )
-            arrayNames.append(name)
-        }
-        guard !descriptors.isEmpty else { throw WorkerError.invalidOutput }
+    /// Reads values with the array's own strides. Stem order is fixed:
+    /// 0 = vocals, 1 = drums, 2 = bass, 3 = other.
+    private struct StemSampleReader {
+        private let base: UnsafeRawPointer
+        private let dataType: MLMultiArrayDataType
+        private let stemStride: Int
+        private let channelStride: Int
+        private let sampleStride: Int
 
-        var namedStems: [String: String] = [:]
-        for name in arrayNames {
-            let lower = name.lowercased()
-            if lower.contains("drum") { namedStems["drums"] = name }
-            else if lower.contains("bass") { namedStems["bass"] = name }
-            else if lower.contains("other") { namedStems["other"] = name }
-            else if lower.contains("vocal") { namedStems["vocals"] = name }
-        }
-        if namedStems.count == 4 {
-            return OutputPlan(kind: .named(namedStems), descriptors: descriptors)
+        init(array: MLMultiArray, plan: OutputPlan) {
+            base = UnsafeRawPointer(array.dataPointer)
+            dataType = array.dataType
+            let strides = array.strides.map { $0.intValue }
+            stemStride = strides[plan.stemAxis]
+            channelStride = strides[plan.channelAxis]
+            sampleStride = strides[plan.sampleAxis]
         }
 
-        if let combinedName = arrayNames.first(where: { name in
-            descriptors[name]?.shape.contains(4) == true
-        }) {
-            return OutputPlan(kind: .combined(combinedName), descriptors: descriptors)
-        }
-        if arrayNames.count >= 4 {
-            return OutputPlan(kind: .ordered(Array(arrayNames.prefix(4))), descriptors: descriptors)
-        }
-        if let only = arrayNames.first, descriptors[only]?.shape.contains(4) == true {
-            return OutputPlan(kind: .combined(only), descriptors: descriptors)
-        }
-        throw WorkerError.invalidOutput
-    }
-
-    private static func makeAccessor(
-        array: MLMultiArray,
-        sourceIndex: Int?
-    ) -> OutputAccessor {
-        let shape = array.shape.map { $0.intValue }
-        let strides = array.strides.map { $0.intValue }
-        var sourceAxis: Int? = nil
-        var baseOffset = 0
-        if let sourceIndex {
-            if let axis = shape.indices.first(where: { shape[$0] == 4 }) {
-                sourceAxis = axis
-                baseOffset = sourceIndex * strides[axis]
+        func value(stem: Int, sample: Int, channel: Int) -> Float {
+            let offset = stem * stemStride + sample * sampleStride + channel * channelStride
+            switch dataType {
+            case .float32:
+                return base.assumingMemoryBound(to: Float.self)[offset]
+            case .double:
+                return Float(base.assumingMemoryBound(to: Double.self)[offset])
+            case .float16:
+                return Float(base.assumingMemoryBound(to: Float16.self)[offset])
+            case .int32:
+                return Float(base.assumingMemoryBound(to: Int32.self)[offset])
+            default:
+                return 0
             }
         }
-        var channelAxis: Int? = nil
-        if let axis = shape.indices.first(where: { $0 != sourceAxis && shape[$0] == 2 }) {
-            channelAxis = axis
-        }
-        let sampleAxis = shape.indices
-            .filter { $0 != sourceAxis && $0 != channelAxis }
-            .max(by: { shape[$0] < shape[$1] }) ?? max(0, shape.count - 1)
-        return OutputAccessor(
-            array: array,
-            dataType: array.dataType,
-            baseOffset: baseOffset,
-            channelStride: channelAxis.map { strides[$0] } ?? 0,
-            sampleStride: strides[sampleAxis],
-            hasChannelAxis: channelAxis != nil
-        )
     }
 
     private static func extractStems(
@@ -548,65 +505,30 @@ private enum StemSeparationWorker {
         prediction: MLFeatureProvider,
         segment: Int
     ) throws -> StemFrames {
-        func array(named name: String) -> MLMultiArray? {
-            prediction.featureValue(for: name)?.multiArrayValue
+        guard let array = prediction.featureValue(for: plan.name)?.multiArrayValue else {
+            throw WorkerError.invalidOutput
         }
-
-        let drums: OutputAccessor
-        let bass: OutputAccessor
-        let other: OutputAccessor
-        let vocals: OutputAccessor
-        switch plan.kind {
-        case .named(let names):
-            guard let dName = names["drums"],
-                  let bName = names["bass"],
-                  let oName = names["other"],
-                  let vName = names["vocals"],
-                  let dArray = array(named: dName),
-                  let bArray = array(named: bName),
-                  let oArray = array(named: oName),
-                  let vArray = array(named: vName) else {
-                throw WorkerError.invalidOutput
-            }
-            drums = makeAccessor(array: dArray, sourceIndex: nil)
-            bass = makeAccessor(array: bArray, sourceIndex: nil)
-            other = makeAccessor(array: oArray, sourceIndex: nil)
-            vocals = makeAccessor(array: vArray, sourceIndex: nil)
-        case .combined(let name):
-            guard let combined = array(named: name), combined.shape.contains(where: { $0.intValue == 4 }) else {
-                throw WorkerError.invalidOutput
-            }
-            drums = makeAccessor(array: combined, sourceIndex: 0)
-            bass = makeAccessor(array: combined, sourceIndex: 1)
-            other = makeAccessor(array: combined, sourceIndex: 2)
-            vocals = makeAccessor(array: combined, sourceIndex: 3)
-        case .ordered(let names):
-            guard names.count >= 4,
-                  let dArray = array(named: names[0]),
-                  let bArray = array(named: names[1]),
-                  let oArray = array(named: names[2]),
-                  let vArray = array(named: names[3]) else {
-                throw WorkerError.invalidOutput
-            }
-            drums = makeAccessor(array: dArray, sourceIndex: nil)
-            bass = makeAccessor(array: bArray, sourceIndex: nil)
-            other = makeAccessor(array: oArray, sourceIndex: nil)
-            vocals = makeAccessor(array: vArray, sourceIndex: nil)
+        let shape = array.shape.map { $0.intValue }
+        guard shape.count > plan.sampleAxis,
+              shape[plan.stemAxis] == 4,
+              shape[plan.channelAxis] == 2,
+              shape[plan.sampleAxis] >= segment else {
+            throw WorkerError.invalidOutput
         }
-
+        let reader = StemSampleReader(array: array, plan: plan)
         var vocalL = [Float](repeating: 0, count: segment)
         var vocalR = [Float](repeating: 0, count: segment)
         var instL = [Float](repeating: 0, count: segment)
         var instR = [Float](repeating: 0, count: segment)
         for i in 0..<segment {
-            let dL = drums.value(sample: i, channel: 0)
-            let dR = drums.value(sample: i, channel: 1)
-            let bL = bass.value(sample: i, channel: 0)
-            let bR = bass.value(sample: i, channel: 1)
-            let oL = other.value(sample: i, channel: 0)
-            let oR = other.value(sample: i, channel: 1)
-            vocalL[i] = vocals.value(sample: i, channel: 0)
-            vocalR[i] = vocals.value(sample: i, channel: 1)
+            let dL = reader.value(stem: 1, sample: i, channel: 0)
+            let dR = reader.value(stem: 1, sample: i, channel: 1)
+            let bL = reader.value(stem: 2, sample: i, channel: 0)
+            let bR = reader.value(stem: 2, sample: i, channel: 1)
+            let oL = reader.value(stem: 3, sample: i, channel: 0)
+            let oR = reader.value(stem: 3, sample: i, channel: 1)
+            vocalL[i] = reader.value(stem: 0, sample: i, channel: 0)
+            vocalR[i] = reader.value(stem: 0, sample: i, channel: 1)
             instL[i] = dL + bL + oL
             instR[i] = dR + bR + oR
         }
@@ -698,6 +620,8 @@ private enum StemSeparationWorker {
         }
     }
 
+    /// Builds the input exactly as the contract says: shape [1, 2, segment]
+    /// as [NSNumber], dataType .float32, stereo samples at start...
     private static func makeInputArray(
         plan: InputPlan,
         left: [Float],
@@ -705,59 +629,21 @@ private enum StemSeparationWorker {
         start: Int,
         segment: Int
     ) throws -> MLMultiArray {
-        let shapeNS = plan.shape.map { NSNumber(value: $0) }
-        let array = try MLMultiArray(shape: shapeNS, dataType: plan.dataType)
-        let totalElements = plan.shape.reduce(1, { $0 * $1 })
+        let shape = [1, 2, segment].map { NSNumber(value: $0) }
+        let array = try MLMultiArray(shape: shape, dataType: .float32)
         let strides = array.strides.map { $0.intValue }
-        let channelStride = strides[plan.channelAxis]
-        let sampleStride = strides[plan.sampleAxis]
-        if array.dataType == .float32 {
-            let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
-            pointer.initialize(repeating: 0, count: totalElements)
-            for ch in 0..<2 {
-                let source = ch == 0 ? left : right
-                let channelBase = ch * channelStride
-                for i in 0..<segment {
-                    let global = start + i
-                    let sample: Float = global < source.count ? source[global] : 0
-                    pointer[channelBase + i * sampleStride] = sample
-                }
-            }
-        } else if array.dataType == .double {
-            let pointer = array.dataPointer.assumingMemoryBound(to: Double.self)
-            for ch in 0..<2 {
-                let source = ch == 0 ? left : right
-                let channelBase = ch * channelStride
-                for i in 0..<segment {
-                    let global = start + i
-                    let sample: Double = global < source.count ? Double(source[global]) : 0
-                    pointer[channelBase + i * sampleStride] = sample
-                }
-            }
-        } else {
-            for ch in 0..<2 {
-                let source = ch == 0 ? left : right
-                let channelBase = ch * channelStride
-                for i in 0..<segment {
-                    let global = start + i
-                    let sample: Float = global < source.count ? source[global] : 0
-                    let index = channelBase + i * sampleStride
-                    let multiIndex = multiArrayIndex(forFlatOffset: index, shape: plan.shape, strides: strides)
-                    array[multiIndex] = NSNumber(value: sample)
-                }
-            }
+        let channelStride = strides[1]
+        let sampleStride = strides[2]
+        let pointer = array.dataPointer.assumingMemoryBound(to: Float.self)
+        let count = left.count
+        for i in 0..<segment {
+            let global = start + i
+            let l: Float = global < count ? left[global] : 0
+            let r: Float = global < count ? right[global] : 0
+            let offset = i * sampleStride
+            pointer[offset] = l
+            pointer[offset + channelStride] = r
         }
         return array
-    }
-
-    private static func multiArrayIndex(forFlatOffset offset: Int, shape: [Int], strides: [Int]) -> [NSNumber] {
-        var remaining = offset
-        var indices = [Int](repeating: 0, count: shape.count)
-        for axis in 0..<shape.count {
-            let stride = max(1, strides[axis])
-            indices[axis] = remaining / stride
-            remaining %= stride
-        }
-        return indices.map { NSNumber(value: $0) }
     }
 }

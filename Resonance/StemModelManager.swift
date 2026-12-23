@@ -17,7 +17,9 @@ enum StemModelError: LocalizedError {
     case downloadFailed(String)
     case httpStatus(Int, String)
     case modelNotFound
+    case invalidModelFiles(String)
     case compilationFailed(String)
+    case loadFailed(String)
     case unsupportedFile
 
     var errorDescription: String? {
@@ -28,15 +30,19 @@ enum StemModelError: LocalizedError {
             return "Hugging Face returned HTTP \(code) while downloading \(file)."
         case .modelNotFound:
             return "No HTDemucs model was found."
+        case .invalidModelFiles(let message):
+            return "The vocal model files are incomplete or damaged: \(message)"
         case .compilationFailed(let message):
             return "Could not compile the vocal model: \(message)"
+        case .loadFailed(let message):
+            return "Could not load the vocal model: \(message)"
         case .unsupportedFile:
             return "Pick an HTDemucs .mlpackage or .mlmodelc file."
         }
     }
 }
 
-/// Finds, downloads, imports and compiles the FP32 HTDemucs Core ML model.
+/// Finds, downloads, imports and compiles the FP16 HTDemucs Core ML model.
 /// Downloads come directly from the public Hugging Face repository
 /// dexxdean/htdemucs-coreml. The model is stored in
 /// Application Support/Models/HTDemucs. Compute units are always CPU + GPU.
@@ -44,23 +50,24 @@ enum StemModelError: LocalizedError {
 final class StemModelManager: NSObject, ObservableObject {
     static let shared = StemModelManager()
 
-    /// Public Hugging Face base URL of the HTDemucs_CoreML.mlpackage folder.
-    static let modelBaseURLString = "https://huggingface.co/dexxdean/htdemucs-coreml/resolve/main/HTDemucs_CoreML.mlpackage/"
-    static let packageDirectoryName = "HTDemucs_CoreML.mlpackage"
-    static let compiledDirectoryName = "HTDemucs_CoreML.mlmodelc"
+    /// Public Hugging Face base URL of the HTDemucs_CoreML_FP16.mlpackage folder.
+    static let modelBaseURLString = "https://huggingface.co/dexxdean/htdemucs-coreml/resolve/main/HTDemucs_CoreML_FP16.mlpackage/"
+    static let packageDirectoryName = "HTDemucs_CoreML_FP16.mlpackage"
+    static let compiledDirectoryName = "HTDemucs_CoreML_FP16.mlmodelc"
 
     struct ModelFileSpec {
         let relativePath: String
         let expectedSize: Int64
+        let minimumSize: Int64
 
         var fileName: String { (relativePath as NSString).lastPathComponent }
     }
 
-    /// The three files that make up HTDemucs_CoreML.mlpackage, in download order.
+    /// The three files that make up HTDemucs_CoreML_FP16.mlpackage, in download order.
     static let modelFiles: [ModelFileSpec] = [
-        ModelFileSpec(relativePath: "Manifest.json", expectedSize: 617),
-        ModelFileSpec(relativePath: "Data/com.apple.CoreML/model.mlmodel", expectedSize: 42_821_996),
-        ModelFileSpec(relativePath: "Data/com.apple.CoreML/weights/weight.bin", expectedSize: 378_366_080),
+        ModelFileSpec(relativePath: "Manifest.json", expectedSize: 617, minimumSize: 101),
+        ModelFileSpec(relativePath: "Data/com.apple.CoreML/model.mlmodel", expectedSize: 42_887_847, minimumSize: 1_048_577),
+        ModelFileSpec(relativePath: "Data/com.apple.CoreML/weights/weight.bin", expectedSize: 190_099_328, minimumSize: 52_428_801),
     ]
 
     static let maxDownloadAttempts = 3
@@ -72,17 +79,22 @@ final class StemModelManager: NSObject, ObservableObject {
     private var activeDelegate: ModelFileDownloadDelegate?
     private var isPreparing = false
     private var cancelRequested = false
+    /// A model path that already loaded once in this session with .cpuAndGPU.
+    private var verifiedModelURL: URL?
 
     private struct PendingModelFile {
         let relativePath: String
         let fileName: String
         let expectedSize: Int64
+        let minimumSize: Int64
         let destination: URL
         var completed: Bool
     }
 
     override init() {
         super.init()
+        removeStaleArtifacts()
+        removeTempParts()
         refreshStateFromDisk()
     }
 
@@ -116,6 +128,67 @@ final class StemModelManager: NSObject, ObservableObject {
               (attributes[.type] as? FileAttributeType) == .typeRegular,
               let size = attributes[.size] as? NSNumber else { return nil }
         return size.int64Value
+    }
+
+    // MARK: Stale and corrupt cache cleanup
+
+    /// Removes the old FP32 package, its compiled model and old weights so the
+    /// app moves to the FP16 model cleanly.
+    private func removeStaleArtifacts() {
+        let fm = FileManager.default
+        let dir = Self.modelsDirectory
+        let staleNames = [
+            "HTDemucs_CoreML.mlpackage",
+            "HTDemucs_CoreML.mlmodelc",
+            "htdemucs.mlmodelc",
+        ]
+        for name in staleNames {
+            let url = dir.appendingPathComponent(name)
+            if fm.fileExists(atPath: url.path) {
+                try? fm.removeItem(at: url)
+            }
+        }
+        for name in ["weights", "Data", "weight.bin"] {
+            let url = dir.appendingPathComponent(name)
+            if fm.fileExists(atPath: url.path) {
+                try? fm.removeItem(at: url)
+            }
+        }
+    }
+
+    private func removeTempParts() {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: fm.temporaryDirectory,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for item in items where item.lastPathComponent.hasPrefix("htdemucs-") {
+            try? fm.removeItem(at: item)
+        }
+    }
+
+    /// Deletes the whole HTDemucs cache folder: package, compiled model and
+    /// temporary download files. The next attempt downloads the model again.
+    static func clearModelCache() {
+        let fm = FileManager.default
+        try? fm.removeItem(at: modelsDirectory)
+        guard let items = try? fm.contentsOfDirectory(
+            at: fm.temporaryDirectory,
+            includingPropertiesForKeys: nil
+        ) else { return }
+        for item in items where item.lastPathComponent.hasPrefix("htdemucs-") {
+            try? fm.removeItem(at: item)
+        }
+    }
+
+    private static func shouldClearCache(for error: Error) -> Bool {
+        guard let modelError = error as? StemModelError else { return false }
+        switch modelError {
+        case .invalidModelFiles, .compilationFailed, .loadFailed:
+            return true
+        case .downloadFailed, .httpStatus, .modelNotFound, .unsupportedFile:
+            return false
+        }
     }
 
     func refreshStateFromDisk() {
@@ -184,8 +257,9 @@ final class StemModelManager: NSObject, ObservableObject {
     }
 
     private func locateLocalPackage() -> URL? {
-        let dir = Self.modelsDirectory
-        if let found = findModel(in: dir, extension: "mlpackage") { return found }
+        let canonical = Self.packageDirectoryURL
+        if FileManager.default.fileExists(atPath: canonical.path) { return canonical }
+        if let found = findModel(in: Self.modelsDirectory, extension: "mlpackage") { return found }
         if let bundled = bundledModelURL(), bundled.pathExtension.lowercased() == "mlpackage" {
             return bundled
         }
@@ -194,15 +268,32 @@ final class StemModelManager: NSObject, ObservableObject {
 
     // MARK: Ensure model
 
-    /// Returns a compiled .mlmodelc URL. Uses a cached compiled model first,
-    /// then a local .mlpackage (manual import, bundled or a previous download).
-    /// Otherwise downloads the three HTDemucs_CoreML.mlpackage files from
-    /// Hugging Face, compiles them and caches the compiled model.
+    /// Returns a compiled .mlmodelc URL that loads with .cpuAndGPU. Uses a
+    /// cached compiled model first, then a local .mlpackage (manual import,
+    /// bundled or a previous download). Otherwise downloads the three
+    /// HTDemucs_CoreML_FP16.mlpackage files from Hugging Face, compiles them
+    /// and caches the compiled model.
     func ensureModel() async throws -> URL {
+        removeStaleArtifacts()
         if let ready = locateReadyModel() {
-            modelURL = ready
-            state = .ready
-            return ready
+            if verifiedModelURL?.standardizedFileURL.path == ready.standardizedFileURL.path {
+                modelURL = ready
+                state = .ready
+                return ready
+            }
+            do {
+                try await verifyModelLoads(at: ready)
+                verifiedModelURL = ready
+                modelURL = ready
+                state = .ready
+                return ready
+            } catch {
+                // The cached model is broken. Delete it so this attempt
+                // downloads and compiles a fresh copy once.
+                Self.clearModelCache()
+                verifiedModelURL = nil
+                modelURL = nil
+            }
         }
         guard !isPreparing else { throw StemModelError.modelNotFound }
         isPreparing = true
@@ -216,6 +307,7 @@ final class StemModelManager: NSObject, ObservableObject {
 
         do {
             let compiled = try await prepareAndCompile()
+            verifiedModelURL = compiled
             modelURL = compiled
             state = .ready
             return compiled
@@ -226,6 +318,11 @@ final class StemModelManager: NSObject, ObservableObject {
             if cancelRequested || Task.isCancelled {
                 resetCancelledState()
                 throw CancellationError()
+            }
+            if Self.shouldClearCache(for: error) {
+                Self.clearModelCache()
+                verifiedModelURL = nil
+                modelURL = nil
             }
             let message = error.localizedDescription
             state = .failed(message)
@@ -238,6 +335,20 @@ final class StemModelManager: NSObject, ObservableObject {
         if case .compiling = state { state = .notDownloaded }
     }
 
+    /// Loads the compiled model with .cpuAndGPU to confirm it is usable.
+    private func verifyModelLoads(at url: URL) async throws {
+        do {
+            try await Task.detached(priority: .userInitiated) {
+                try autoreleasepool {
+                    let config = StemModelManager.makeModelConfiguration()
+                    _ = try MLModel(contentsOf: url, configuration: config)
+                }
+            }.value
+        } catch {
+            throw StemModelError.loadFailed(error.localizedDescription)
+        }
+    }
+
     private func prepareAndCompile() async throws -> URL {
         let canonicalPackage = Self.packageDirectoryURL
         if let local = locateLocalPackage() {
@@ -248,7 +359,25 @@ final class StemModelManager: NSObject, ObservableObject {
         }
         try await downloadMissingFiles(to: canonicalPackage)
         if cancelRequested || Task.isCancelled { throw CancellationError() }
+        try Self.validatePackageFiles(at: canonicalPackage)
         return try await compileAndCache(packageURL: canonicalPackage, removeSource: false)
+    }
+
+    private static func validatePackageFiles(at packageDirectory: URL) throws {
+        var problems: [String] = []
+        for file in modelFiles {
+            let url = packageDirectory.appendingPathComponent(file.relativePath)
+            guard let size = fileSize(at: url) else {
+                problems.append("\(file.relativePath) is missing")
+                continue
+            }
+            if size <= file.minimumSize {
+                problems.append("\(file.relativePath) is too small (\(size) bytes)")
+            }
+        }
+        if !problems.isEmpty {
+            throw StemModelError.invalidModelFiles(problems.joined(separator: "; "))
+        }
     }
 
     /// Cancels an active download or compilation. Finished files stay on disk
@@ -284,6 +413,7 @@ final class StemModelManager: NSObject, ObservableObject {
                 relativePath: file.relativePath,
                 fileName: file.fileName,
                 expectedSize: file.expectedSize,
+                minimumSize: file.minimumSize,
                 destination: destination,
                 completed: existing == file.expectedSize
             )
@@ -334,7 +464,12 @@ final class StemModelManager: NSObject, ObservableObject {
                 try? fm.removeItem(at: tempURL)
                 throw StemModelError.downloadFailed("Could not save \(item.fileName): \(error.localizedDescription)")
             }
-            let actualSize = Self.fileSize(at: destination) ?? item.expectedSize
+            let actualSize = Self.fileSize(at: destination) ?? 0
+            if actualSize <= item.minimumSize {
+                throw StemModelError.invalidModelFiles(
+                    "\(item.relativePath) is too small (\(actualSize) bytes)"
+                )
+            }
             completedBytes = baseCompleted + actualSize
             totalExpected = baseTotal - baseFileExpected + actualSize
             items[index].completed = true
@@ -436,7 +571,9 @@ final class StemModelManager: NSObject, ObservableObject {
         let compiledTemp: URL
         do {
             compiledTemp = try await Task.detached(priority: .userInitiated) {
-                try MLModel.compileModel(at: packageURL)
+                try autoreleasepool {
+                    try MLModel.compileModel(at: packageURL)
+                }
             }.value
         } catch {
             throw StemModelError.compilationFailed(error.localizedDescription)
@@ -445,17 +582,22 @@ final class StemModelManager: NSObject, ObservableObject {
         if cancelRequested || Task.isCancelled { throw CancellationError() }
         let dir = Self.modelsDirectory
         let fm = FileManager.default
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         let dest = dir.appendingPathComponent(Self.compiledDirectoryName, isDirectory: true)
-        if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
         do {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
             try fm.copyItem(at: compiledTemp, to: dest)
         } catch {
             throw StemModelError.compilationFailed(error.localizedDescription)
         }
-        let legacy = dir.appendingPathComponent("htdemucs.mlmodelc", isDirectory: true)
-        if fm.fileExists(atPath: legacy.path) { try? fm.removeItem(at: legacy) }
+        do {
+            try await verifyModelLoads(at: dest)
+        } catch {
+            try? fm.removeItem(at: dest)
+            throw error
+        }
         if removeSource { try? fm.removeItem(at: packageURL) }
+        verifiedModelURL = dest
         return dest
     }
 
@@ -479,6 +621,13 @@ final class StemModelManager: NSObject, ObservableObject {
                 let dest = dir.appendingPathComponent(Self.compiledDirectoryName, isDirectory: true)
                 if fm.fileExists(atPath: dest.path) { try fm.removeItem(at: dest) }
                 try fm.copyItem(at: url, to: dest)
+                do {
+                    try await verifyModelLoads(at: dest)
+                } catch {
+                    try? fm.removeItem(at: dest)
+                    throw error
+                }
+                verifiedModelURL = dest
                 model = dest
             } else if ext == "mlpackage" {
                 let staged = dir.appendingPathComponent("htdemucs.mlpackage", isDirectory: true)
@@ -495,6 +644,11 @@ final class StemModelManager: NSObject, ObservableObject {
             resetCancelledState()
             throw CancellationError()
         } catch {
+            if Self.shouldClearCache(for: error) {
+                Self.clearModelCache()
+                verifiedModelURL = nil
+                modelURL = nil
+            }
             let message = error.localizedDescription
             state = .failed(message)
             throw error

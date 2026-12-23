@@ -97,7 +97,7 @@ struct NowPlayingView: View {
         guard let track = model.currentTrack else { return }
         if StemSeparatorService.shared.cachedStems(for: track) != nil {
             if !player.activateSingMode() {
-                singMessage = "Could not start Sing mode for this song."
+                singMessage = singModeStartFailureMessage(for: track)
             }
             return
         }
@@ -108,11 +108,34 @@ struct NowPlayingView: View {
     private func startSingPreparationForCurrentTrack() {
         guard let track = model.currentTrack else { return }
         if StemSeparatorService.shared.cachedStems(for: track) != nil {
-            _ = player.activateSingMode()
+            if !player.activateSingMode() {
+                singMessage = singModeStartFailureMessage(for: track)
+            }
             return
         }
         guard !isPreparingSing else { return }
         startSingPreparation(for: track)
+    }
+
+    /// Builds a readable Sing mode failure message that includes the real
+    /// audio engine or stem file error when one is available.
+    private func singModeStartFailureMessage(for track: Track) -> String {
+        if let playbackError = player.playbackError, !playbackError.isEmpty {
+            return "Could not start Sing mode: \(playbackError)"
+        }
+        if let stems = StemSeparatorService.shared.cachedStems(for: track) {
+            do {
+                let vocal = try AVAudioFile(forReading: stems.vocals)
+                let instrumental = try AVAudioFile(forReading: stems.instrumental)
+                if vocal.length == 0 || instrumental.length == 0 {
+                    return "Could not start Sing mode: a separated stem file is empty."
+                }
+                return "Could not start Sing mode: the audio engine could not schedule the stem playback."
+            } catch {
+                return "Could not start Sing mode: \(error.localizedDescription)"
+            }
+        }
+        return "Could not start Sing mode: the separated stem files were not found."
     }
 
     private func cancelSingPreparation() {
@@ -157,13 +180,13 @@ struct NowPlayingView: View {
                 try Task.checkCancellation()
                 guard model.currentTrack?.id == track.id, player.currentTrackId == track.id else { return }
                 if !player.activateSingMode() {
-                    singMessage = "Could not start Sing mode for this song."
+                    singMessage = singModeStartFailureMessage(for: track)
                 }
             } catch is CancellationError {
                 return
             } catch {
                 if !Task.isCancelled {
-                    singMessage = error.localizedDescription
+                    singMessage = "Could not start Sing mode: \(error.localizedDescription)"
                 }
             }
         }
@@ -187,7 +210,7 @@ struct NowPlayingView: View {
                 guard let track = model.currentTrack, player.currentTrackId == track.id else { return }
                 if separator.cachedStems(for: track) != nil {
                     if !player.activateSingMode() {
-                        singMessage = "Could not start Sing mode for this song."
+                        singMessage = singModeStartFailureMessage(for: track)
                     }
                     return
                 }
@@ -201,13 +224,13 @@ struct NowPlayingView: View {
                 try Task.checkCancellation()
                 guard model.currentTrack?.id == track.id, player.currentTrackId == track.id else { return }
                 if !player.activateSingMode() {
-                    singMessage = "Could not start Sing mode for this song."
+                    singMessage = singModeStartFailureMessage(for: track)
                 }
             } catch is CancellationError {
                 return
             } catch {
                 if !Task.isCancelled {
-                    singMessage = error.localizedDescription
+                    singMessage = "Could not start Sing mode: \(error.localizedDescription)"
                 }
             }
         }
@@ -941,8 +964,9 @@ private struct SingMessagePill: View {
             Text(message)
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.85))
-                .lineLimit(3)
+                .lineLimit(5)
                 .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             if let onImport {
                 Button("Import", action: onImport)
