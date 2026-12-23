@@ -1,0 +1,27 @@
+name: Sync Sing Mode
+on:
+  push:
+    paths:
+      - .github/workflows/sync-sing-mode.yml
+  workflow_dispatch:
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Apply files
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/resonance-sing.tgz "https://tmpfiles.org/dl/1797989599.22603492ab6a9ad8/wQAi4EHZn5NQ/resonance-sing.tgz"
+          tar -xzf /tmp/resonance-sing.tgz -C .
+          git rm --ignore-unmatch .github/workflows/sync-sing-mode.yml
+          git config user.name "Freebuff"
+          git config user.email "noreply@freebuff.com"
+          git add Resonance/StemModelManager.swift Resonance/StemSeparatorService.swift Resonance/PlayerEngine.swift Resonance/NowPlayingView.swift
+          git commit -m "Add on-device HTDemucs Sing mode" -m $'Dual sample-locked stem playback with vocal slider, model manager and chunked separator.\n\n🤖 Generated with Freebuff\nCo-Authored-By: Freebuff <noreply@freebuff.com>'
+          git push origin HEAD:main
