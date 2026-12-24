@@ -825,16 +825,12 @@ struct SyncedLyricsList: View {
                 ScrollView {
                     LazyVStack(spacing: 22) {
                         Color.clear.frame(height: topSpacerHeight)
-                        ForEach(lines.indices, id: \.self) { index in
-                            let line = lines[index]
+                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                             let isActive = index == activeLineIndex
                             let hasWordData = !(line.words ?? []).isEmpty
-                            let rowWordIndex: Int?
-                            if isActive && hasWordData {
-                                rowWordIndex = wordSyncEnabled ? state.activeWordIndex : line.wordGroups.count - 1
-                            } else {
-                                rowWordIndex = nil
-                            }
+                            let rowWordIndex: Int? = (isActive && hasWordData)
+                                ? (wordSyncEnabled ? state.activeWordIndex : line.wordGroups.count - 1)
+                                : nil
                             SyncedLyricRow(
                                 lineIndex: index,
                                 line: line,
