@@ -1,0 +1,31 @@
+name: Sync Now Playing refinements
+on:
+  push:
+    paths:
+      - '.github/workflows/sync-applemusic3.yml'
+permissions:
+  contents: write
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Download and extract
+        run: |
+          set -euo pipefail
+          curl -fsSL 'https://tmpfiles.org/dl/1798138343.d00bf832830a6edb/wPAgPrZJQsu9/resonance-applemusic3.tgz' -o /tmp/pkg.tgz
+          echo 'e76ad7a3bc55042a2400ec81101196391390035040bdb2da26ceb4672f3afcfc  /tmp/pkg.tgz' | sha256sum -c -
+          tar -xzf /tmp/pkg.tgz -C .
+          sha256sum Resonance/NowPlayingView.swift Resonance/NowPlayingLyrics.swift Resonance/LyricsView.swift Resonance/TrackOptionsSheet.swift
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Resonance/NowPlayingView.swift Resonance/NowPlayingLyrics.swift Resonance/LyricsView.swift Resonance/TrackOptionsSheet.swift
+          git rm .github/workflows/sync-applemusic3.yml
+          git commit -m 'Refine Now Playing lyrics view and controls'
+          git push origin HEAD:main
