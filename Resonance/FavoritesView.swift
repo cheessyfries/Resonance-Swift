@@ -77,5 +77,7 @@ struct FavoritesView: View {
         }
         .scrollIndicators(.hidden)
         .contentMargins(.bottom, 24, for: .scrollContent)
+        .safeAreaPadding(.top, 8)
+        .topScrollFadeBar()
     }
 }

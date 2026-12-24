@@ -128,6 +128,7 @@ struct SettingsView: View {
         .scrollIndicators(.hidden)
         .contentMargins(.bottom, 24, for: .scrollContent)
         .safeAreaPadding(.top, 8)
+        .topScrollFadeBar()
         .confirmationDialog("Clear the entire library?", isPresented: $showClearConfirm, titleVisibility: .visible) {
             Button("Clear Library", role: .destructive) {
                 model.clearAllMusic()

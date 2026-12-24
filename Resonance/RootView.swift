@@ -61,6 +61,7 @@ struct RootView: View {
                 .tabBarMinimizeBehavior(.onScrollDown)
                 .tabViewBottomAccessory(isEnabled: showsMiniPlayer) {
                     MiniPlayerPill(playerNamespace: playerNamespace)
+                        .padding(.horizontal, 16)
                 }
         } else if #available(iOS 26.0, *) {
             tabs
@@ -68,6 +69,7 @@ struct RootView: View {
                 .tabViewBottomAccessory {
                     if showsMiniPlayer {
                         MiniPlayerPill(playerNamespace: playerNamespace)
+                            .padding(.horizontal, 16)
                     }
                 }
         } else {
@@ -102,7 +104,6 @@ struct RootView: View {
                 .safeAreaInset(edge: .bottom, spacing: 8) {
                     if showsMiniPlayer {
                         MiniPlayerPill(playerNamespace: playerNamespace)
-                            .padding(.horizontal, 12)
                             .background(.regularMaterial, in: Capsule())
                             .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
                             .shadow(color: Color.black.opacity(0.3), radius: 16, y: 8)
@@ -147,20 +148,26 @@ struct MiniPlayerPill: View {
                         }
                         .frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 1) {
-                            MiniPlayerFadingText(
+                            MiniPlayerMarqueeText(
                                 text: track.title,
                                 font: .system(size: 14, weight: .semibold),
-                                color: .white
+                                color: .white,
+                                isPlaying: player.isPlaying,
+                                height: 18
                             )
-                            MiniPlayerFadingText(
+                            MiniPlayerMarqueeText(
                                 text: track.artist,
                                 font: .system(size: 12, weight: .medium),
-                                color: .white.opacity(0.62)
+                                color: .white.opacity(0.62),
+                                isPlaying: player.isPlaying,
+                                height: 16
                             )
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .clipped()
+                        .id(track.id)
                     }
-                    .padding(.leading, 8)
+                    .padding(.leading, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -191,7 +198,7 @@ struct MiniPlayerPill: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Next track")
             }
-            .padding(.trailing, 8)
+            .padding(.trailing, 14)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
             .matchedTransitionSource(id: "nowPlayingCard", in: playerNamespace)
@@ -274,31 +281,110 @@ private struct MiniPlayerProgressRing: View {
     }
 }
 
-/// Single-line text that fades under a fixed trailing mask instead of using "...".
-private struct MiniPlayerFadingText: View {
+/// Single-line text with a fixed edge fade and an optional radio-style marquee.
+/// Width measurement and animation live in this small view, so the pill and tab
+/// bar do not re-render on each animation frame.
+private struct MiniPlayerMarqueeText: View {
     let text: String
     let font: Font
     let color: Color
+    let isPlaying: Bool
+    var height: CGFloat = 18
+
+    @State private var textWidth: CGFloat = 0
+    @State private var anchorDate: Date?
 
     var body: some View {
+        GeometryReader { geo in
+            let containerWidth = geo.size.width
+            let isOverflowing = containerWidth > 0 && textWidth > containerWidth + 0.5
+            ZStack(alignment: .leading) {
+                if isOverflowing && isPlaying {
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { timeline in
+                        textLabel
+                            .offset(x: marqueeOffset(at: timeline.date, containerWidth: containerWidth, textWidth: textWidth))
+                    }
+                } else {
+                    textLabel
+                }
+            }
+            .frame(width: containerWidth, height: geo.size.height, alignment: .leading)
+            .clipped()
+            .mask(edgeMask(overflowing: isOverflowing))
+        }
+        .frame(height: height)
+        .onAppear {
+            if isPlaying { anchorDate = Date() }
+        }
+        .onChange(of: isPlaying) { _, playing in
+            anchorDate = playing ? Date() : nil
+        }
+        .onChange(of: text) { _, _ in
+            anchorDate = isPlaying ? Date() : nil
+        }
+    }
+
+    private var textLabel: some View {
         Text(text)
             .font(font)
             .foregroundStyle(color)
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .clipped()
-            .mask(alignment: .leading) {
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0.0),
-                        .init(color: .black, location: 0.82),
-                        .init(color: .clear, location: 1.0)
-                    ],
-                    startPoint: .leading,
-                    endPoint: .trailing
-                )
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.width
+            } action: { _, newWidth in
+                if abs(newWidth - textWidth) > 0.5 {
+                    textWidth = newWidth
+                }
             }
+    }
+
+    private func marqueeOffset(at date: Date, containerWidth: CGFloat, textWidth: CGFloat) -> CGFloat {
+        guard isPlaying, let anchorDate else { return 0 }
+        let gap: CGFloat = 16
+        let travel = max(0, textWidth - containerWidth + gap)
+        guard travel > 0 else { return 0 }
+        let speed: CGFloat = 34
+        let glide = TimeInterval(travel / speed)
+        guard glide > 0 else { return 0 }
+        let startPause: TimeInterval = 1.5
+        let endPause: TimeInterval = 1.0
+        let cycle = startPause + glide + endPause + glide
+        let elapsed = max(0, date.timeIntervalSince(anchorDate))
+        let phase = elapsed.truncatingRemainder(dividingBy: cycle)
+        if phase < startPause { return 0 }
+        if phase < startPause + glide {
+            let progress = (phase - startPause) / glide
+            return -travel * CGFloat(progress)
+        }
+        if phase < startPause + glide + endPause {
+            return -travel
+        }
+        let progress = (phase - startPause - glide - endPause) / glide
+        return -travel * CGFloat(1 - progress)
+    }
+
+    private func edgeMask(overflowing: Bool) -> LinearGradient {
+        if overflowing {
+            return LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black, location: 0.03),
+                    .init(color: .black, location: 0.97),
+                    .init(color: .clear, location: 1.0)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        }
+        return LinearGradient(
+            stops: [
+                .init(color: .black, location: 0.0),
+                .init(color: .black, location: 1.0)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
     }
 }
 

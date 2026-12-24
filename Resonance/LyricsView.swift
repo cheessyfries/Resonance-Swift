@@ -729,54 +729,31 @@ private func lyricLineIndex(in lines: [LyricLine], at time: Double) -> Int {
     return answer
 }
 
-private func lyricActiveWordIndex(in line: LyricLine, at time: Double) -> Int? {
-    let words = line.wordGroups
-    guard !words.isEmpty else { return nil }
-    var active: Int?
-    for (index, word) in words.enumerated() {
-        if time >= word.startTime - 0.02 {
-            active = index
-        } else {
-            break
-        }
-    }
-    return active
-}
-
 // MARK: - Synced lyrics state
 
-/// Holds the active line index and the active word index of the active line.
-/// Both publish only when they change, so the list and its rows stay idle on
-/// playback ticks that do not change the current line or word.
+/// Holds only the active line index. It publishes only when the line changes,
+/// so the list and its rows stay idle on playback ticks inside the same line.
 private final class SyncedLyricsState: ObservableObject {
     @Published private(set) var activeLineIndex: Int = 0
-    @Published private(set) var activeWordIndex: Int?
 
-    func update(time: Double, lines: [LyricLine], wordSyncEnabled: Bool) {
+    func update(time: Double, lines: [LyricLine]) {
         guard !lines.isEmpty else {
             if activeLineIndex != 0 { activeLineIndex = 0 }
-            if activeWordIndex != nil { activeWordIndex = nil }
             return
         }
         let lineIndex = lyricLineIndex(in: lines, at: time)
         if lineIndex != activeLineIndex {
             activeLineIndex = lineIndex
         }
-        let wordIndex = wordSyncEnabled ? lyricActiveWordIndex(in: lines[lineIndex], at: time) : nil
-        if wordIndex != activeWordIndex {
-            activeWordIndex = wordIndex
-        }
     }
 }
 
-/// Small 18 Hz TimelineView driver. It reads the smooth lyric clock and updates
-/// the state only when the active line or active word changes. It does not hold
+/// Small 18 Hz TimelineView driver for the active line index. It does not hold
 /// the lyrics list, so time ticks never invalidate the lyrics ForEach.
 private struct SyncedLyricsTicker: View {
     let lines: [LyricLine]
     let clock: LyricClock
     let offsetSeconds: Double
-    let wordSyncEnabled: Bool
     let state: SyncedLyricsState
 
     var body: some View {
@@ -794,7 +771,7 @@ private struct SyncedLyricsTicker: View {
 
     private func tick(at date: Date) {
         let time = max(0, clock.time(at: date) + offsetSeconds)
-        state.update(time: time, lines: lines, wordSyncEnabled: wordSyncEnabled)
+        state.update(time: time, lines: lines)
     }
 }
 
@@ -826,17 +803,13 @@ struct SyncedLyricsList: View {
                     LazyVStack(spacing: 22) {
                         Color.clear.frame(height: topSpacerHeight)
                         ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                            let isActive = index == activeLineIndex
-                            let hasWordData = !(line.words ?? []).isEmpty
-                            let rowWordIndex: Int? = (isActive && hasWordData)
-                                ? (wordSyncEnabled ? state.activeWordIndex : line.wordGroups.count - 1)
-                                : nil
                             SyncedLyricRow(
                                 lineIndex: index,
                                 line: line,
                                 activeLineIndex: activeLineIndex,
-                                activeWordIndex: rowWordIndex,
+                                wordSyncEnabled: wordSyncEnabled,
                                 offsetSeconds: offsetSeconds,
+                                clock: clock,
                                 onTap: { target in
                                     handleTap(target: target, index: index, proxy: proxy)
                                 }
@@ -896,7 +869,6 @@ struct SyncedLyricsList: View {
                     lines: lines,
                     clock: clock,
                     offsetSeconds: offsetSeconds,
-                    wordSyncEnabled: wordSyncEnabled,
                     state: state
                 )
 
@@ -951,36 +923,67 @@ struct SyncedLyricsList: View {
     }
 }
 
-/// One lyric line. Equatable so rows whose active state and active word did not
-/// change are not re-evaluated while the active line or its word changes.
+/// One lyric line. Equatable so only the old and new active rows re-evaluate
+/// when the active line changes; inactive rows stay static and cheap.
 private struct SyncedLyricRow: View, Equatable {
     let lineIndex: Int
     let line: LyricLine
     let activeLineIndex: Int
-    let activeWordIndex: Int?
+    let wordSyncEnabled: Bool
     let offsetSeconds: Double
+    let clock: LyricClock
     let onTap: (Double) -> Void
 
     static func == (lhs: SyncedLyricRow, rhs: SyncedLyricRow) -> Bool {
         lhs.lineIndex == rhs.lineIndex &&
         lhs.line == rhs.line &&
         lhs.activeLineIndex == rhs.activeLineIndex &&
-        lhs.activeWordIndex == rhs.activeWordIndex &&
+        lhs.wordSyncEnabled == rhs.wordSyncEnabled &&
         lhs.offsetSeconds == rhs.offsetSeconds
     }
 
     private var isActive: Bool { lineIndex == activeLineIndex }
+
+    var body: some View {
+        Group {
+            if isActive {
+                SyncedActiveLyricLine(
+                    line: line,
+                    wordSyncEnabled: wordSyncEnabled,
+                    clock: clock,
+                    offsetSeconds: offsetSeconds
+                )
+            } else {
+                SyncedStaticLyricLine(line: line, isActive: false)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(line.isBackground ? 0.72 : 1.0)
+        .scaleEffect(isActive ? 1.04 : 0.96, anchor: .leading)
+        .animation(.easeOut(duration: 0.22), value: isActive)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            onTap(max(0, line.startTime - offsetSeconds))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(line.text.isEmpty ? " " : line.text)
+    }
+}
+
+/// Static line drawing for every inactive row and for active rows without
+/// word timing. It has no TimelineView, no blur and no per-frame work.
+private struct SyncedStaticLyricLine: View {
+    let line: LyricLine
+    let isActive: Bool
+
     private var wordGroups: [LyricWord] { line.wordGroups }
 
     var body: some View {
         Group {
             if !wordGroups.isEmpty {
                 FlowLayout(spacing: 5) {
-                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { index, word in
-                        LyricWordView(
-                            word: word,
-                            isLit: isActive && (activeWordIndex.map { index <= $0 } ?? false)
-                        )
+                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
+                        LyricWordView(word: word, isLit: isActive)
                     }
                 }
                 .font(Font.system(size: 25, weight: .semibold, design: .default))
@@ -994,16 +997,87 @@ private struct SyncedLyricRow: View, Equatable {
                     .lineSpacing(3)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(line.isBackground ? 0.72 : 1.0)
-        .scaleEffect(isActive ? 1.04 : 0.96, anchor: .leading)
-        .animation(.easeOut(duration: 0.22), value: isActive)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            onTap(max(0, line.startTime - offsetSeconds))
+    }
+}
+
+/// Active line only. The 60 Hz TimelineView lives here and wraps only the
+/// drawn text, so inactive rows and the parent list never update per frame.
+private struct SyncedActiveLyricLine: View {
+    @EnvironmentObject private var player: PlayerEngine
+    let line: LyricLine
+    let wordSyncEnabled: Bool
+    let clock: LyricClock
+    let offsetSeconds: Double
+
+    private var wordGroups: [LyricWord] { line.wordGroups }
+
+    var body: some View {
+        Group {
+            if wordSyncEnabled && !wordGroups.isEmpty {
+                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !player.isPlaying)) { timeline in
+                    let time = max(0, clock.time(at: timeline.date) + offsetSeconds)
+                    FlowLayout(spacing: 5) {
+                        ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
+                            SyncedKaraokeWordView(word: word, time: time)
+                        }
+                    }
+                    .font(Font.system(size: 25, weight: .semibold, design: .default))
+                    .lineSpacing(3)
+                }
+            } else {
+                SyncedStaticLyricLine(line: line, isActive: true)
+            }
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(line.text.isEmpty ? " " : line.text)
+    }
+}
+
+/// Smooth left-to-right karaoke fill for one word. Each syllable uses its own
+/// start and end time, so word and syllable TTML timing both fill fluidly.
+private struct SyncedKaraokeWordView: View {
+    let word: LyricWord
+    let time: Double
+
+    var body: some View {
+        word.syllables.reduce(Text("")) { partial, syllable in
+            partial + syllableText(syllable)
+        }
+        .tracking(-0.2)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func syllableText(_ syllable: LyricSyllable) -> Text {
+        let start = syllable.startTime
+        let floorEnd = start + 0.05
+        let end = Swift.max(syllable.endTime ?? floorEnd, floorEnd)
+        let progress = min(1, max(0, (time - start) / max(0.05, end - start)))
+        return Text(syllable.text)
+            .foregroundStyle(fillGradient(progress: progress, started: time >= start))
+    }
+
+    private func fillGradient(progress: Double, started: Bool) -> LinearGradient {
+        let lit = Color.white
+        let dim = Color.white.opacity(0.38)
+        if !started || progress >= 1 {
+            let color = started ? lit : dim
+            return LinearGradient(
+                stops: [
+                    .init(color: color, location: 0),
+                    .init(color: color, location: 1)
+                ],
+                startPoint: .leading,
+                endPoint: .trailing
+            )
+        }
+        return LinearGradient(
+            stops: [
+                .init(color: lit, location: 0),
+                .init(color: lit, location: progress),
+                .init(color: dim, location: min(1, progress + 0.03)),
+                .init(color: dim, location: 1)
+            ],
+            startPoint: .leading,
+            endPoint: .trailing
+        )
     }
 }
 

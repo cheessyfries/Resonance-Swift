@@ -160,6 +160,8 @@ struct LibraryView: View {
         }
         .scrollIndicators(.hidden)
         .contentMargins(.bottom, 24, for: .scrollContent)
+        .safeAreaPadding(.top, 8)
+        .topScrollFadeBar()
         .sheet(isPresented: $showFilePicker) {
             DocumentPickerRepresentable(contentTypes: audioPickerTypes, allowsMultipleSelection: true) { urls in
                 showFilePicker = false
@@ -481,6 +483,8 @@ struct AlbumDetailView: View {
                     .padding(.bottom, 30)
                 }
                 .scrollIndicators(.hidden)
+                .safeAreaPadding(.top, 8)
+                .topScrollFadeBar()
             } else {
                 Text("Album no longer available")
                     .foregroundStyle(.white.opacity(0.6))
@@ -503,6 +507,7 @@ struct AlbumDetailView: View {
             }
             .padding(.horizontal, 18)
             .padding(.top, 14)
+            .safeAreaPadding(.top, 8)
         }
     }
 }

@@ -41,6 +41,81 @@ struct AppBackground: View {
     }
 }
 
+// MARK: - Scroll status bar fade
+
+/// Converts a vertical scroll offset into the top bar opacity. The bar is
+/// clear at offsets up to 4 and reaches full opacity at 24. Values are rounded
+/// so state changes stay small while scrolling.
+func statusBarFadeOpacity(for offset: CGFloat) -> Double {
+    let raw = min(1.0, max(0.0, (Double(offset) - 4.0) / 20.0))
+    return (raw * 20.0).rounded() / 20.0
+}
+
+/// Material bar that covers the status bar area and fades in when content
+/// scrolls under it. It is an overlay, so it never shifts layout or adds height.
+struct StatusBarFadeBar: View {
+    let opacity: Double
+    let topInset: CGFloat
+
+    var body: some View {
+        if topInset > 0 {
+            ZStack(alignment: .top) {
+                Rectangle()
+                    .fill(.ultraThinMaterial)
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(0.38),
+                        Color.black.opacity(0.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: topInset)
+            .ignoresSafeArea(edges: .top)
+            .opacity(opacity)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+        }
+    }
+}
+
+private struct TopScrollFadeBarModifier: ViewModifier {
+    @State private var barOpacity: Double = 0
+    @State private var topInset: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollGeometryChange(for: CGFloat.self) { geometry in
+                geometry.contentOffset.y + geometry.contentInsets.top
+            } action: { _, offset in
+                let next = statusBarFadeOpacity(for: offset)
+                if abs(next - barOpacity) > 0.001 {
+                    barOpacity = next
+                }
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.safeAreaInsets.top
+            } action: { _, newInset in
+                if abs(newInset - topInset) > 0.5 {
+                    topInset = newInset
+                }
+            }
+            .overlay(alignment: .top) {
+                StatusBarFadeBar(opacity: barOpacity, topInset: topInset)
+            }
+    }
+}
+
+extension View {
+    /// Adds the fading status bar material overlay and tracks scroll offset
+    /// without updating state on ticks where the clamped opacity is unchanged.
+    func topScrollFadeBar() -> some View {
+        modifier(TopScrollFadeBarModifier())
+    }
+}
+
 // MARK: - Artwork
 
 struct ArtworkView: View {
