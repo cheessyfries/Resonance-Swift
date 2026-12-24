@@ -91,7 +91,7 @@ struct LyricWordView: View {
             return Text(syllable.text)
                 .foregroundStyle(wordGradient(progress: progress, started: time >= start))
         } else {
-            let color = isActive ? Color.white : Color.white.opacity(0.45)
+            let color = isActive ? Color.white : Color.white.opacity(0.38)
             return Text(syllable.text)
                 .foregroundStyle(color)
         }
@@ -159,10 +159,13 @@ struct LyricsView: View {
         .onDisappear { OrientationManager.lockPortrait() }
         .task(id: parseKey) { reparse() }
         .onReceive(player.timePublisher) { newValue in
-            clock.sync(to: newValue, playing: player.isPlaying)
+            clock.sync(to: newValue, playing: player.isPlaying, rate: Double(player.playbackRate))
         }
         .onChange(of: player.isPlaying) { _, playing in
-            clock.sync(to: player.currentTime, playing: playing)
+            clock.sync(to: player.currentTime, playing: playing, rate: Double(player.playbackRate))
+        }
+        .onChange(of: player.playbackRate) { _, _ in
+            clock.sync(to: player.currentTime, playing: player.isPlaying, rate: Double(player.playbackRate))
         }
         .onChange(of: player.currentTrackId) { _, _ in
             clock.reset(to: player.currentTime)
@@ -707,6 +710,7 @@ final class LyricClock {
     private var anchorTime: Double = 0
     private var anchorDate: Date = Date()
     private var isPlaying: Bool = false
+    private var rate: Double = 1.0
 
     func reset(to time: Double) {
         anchorTime = max(0, time)
@@ -714,15 +718,18 @@ final class LyricClock {
     }
 
     /// Pulls the anchor toward the audio clock. Small drift is corrected gently;
-    /// seeks and track changes reset the anchor immediately.
-    func sync(to time: Double, playing: Bool) {
+    /// seeks and track changes reset the anchor immediately. The rate lets the
+    /// interpolation follow the real heard position when playback speed is not 1.0.
+    func sync(to time: Double, playing: Bool, rate: Double = 1.0) {
         isPlaying = playing
+        let safeRate = rate.isFinite && rate > 0 ? rate : 1.0
+        self.rate = safeRate
         let now = Date()
         if playing {
-            let predicted = anchorTime + now.timeIntervalSince(anchorDate)
+            let predicted = anchorTime + now.timeIntervalSince(anchorDate) * safeRate
             let delta = time - predicted
             if abs(delta) < 0.10 {
-                anchorDate = anchorDate.addingTimeInterval(-delta * 0.2)
+                anchorDate = anchorDate.addingTimeInterval(-delta * 0.2 / safeRate)
                 return
             }
         }
@@ -732,7 +739,7 @@ final class LyricClock {
 
     /// Smooth audio time at the current display frame.
     func time(at date: Date) -> Double {
-        let base = isPlaying ? anchorTime + date.timeIntervalSince(anchorDate) : anchorTime
+        let base = isPlaying ? anchorTime + date.timeIntervalSince(anchorDate) * rate : anchorTime
         return max(0, base)
     }
 }
@@ -799,7 +806,7 @@ private struct SyncedLyricsView: View {
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottom) {
                     ScrollView {
-                        LazyVStack(spacing: 20) {
+                        LazyVStack(spacing: 18) {
                             Color.clear.frame(height: 80)
                             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                                 let isActive = active.contains(index)
@@ -822,6 +829,18 @@ private struct SyncedLyricsView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .scrollIndicators(.hidden)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .black, location: 0.16),
+                                .init(color: .black, location: 0.80),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 6)
                             .onChanged { _ in
@@ -940,18 +959,19 @@ private struct LyricLineRow: View, Equatable {
                     }
                 }
                 .font(Font.system(size: 26, weight: .bold, design: .default))
-                .lineSpacing(2)
+                .lineSpacing(1)
             } else {
                 Text(line.text.isEmpty ? " " : line.text)
                     .font(Font.system(size: 26, weight: .bold, design: .default))
-                    .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.45))
+                    .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.38))
                     .multilineTextAlignment(.leading)
-                    .lineSpacing(2)
+                    .lineSpacing(1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(line.isBackground ? 0.72 : 1.0)
         .scaleEffect(isActive ? 1.04 : 0.96, anchor: .leading)
+        .blur(radius: isActive ? 0 : 0.6)
         .animation(.easeOut(duration: 0.22), value: isActive)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }

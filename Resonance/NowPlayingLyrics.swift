@@ -108,10 +108,13 @@ struct NowPlayingLyricsArea: View {
             clock.reset(to: player.currentTime)
         }
         .onReceive(player.timePublisher) { newValue in
-            clock.sync(to: newValue, playing: player.isPlaying)
+            clock.sync(to: newValue, playing: player.isPlaying, rate: Double(player.playbackRate))
         }
         .onChange(of: player.isPlaying) { _, playing in
-            clock.sync(to: player.currentTime, playing: playing)
+            clock.sync(to: player.currentTime, playing: playing, rate: Double(player.playbackRate))
+        }
+        .onChange(of: player.playbackRate) { _, _ in
+            clock.sync(to: player.currentTime, playing: player.isPlaying, rate: Double(player.playbackRate))
         }
         .onChange(of: player.currentTrackId) { _, _ in
             clock.reset(to: player.currentTime)
@@ -150,22 +153,35 @@ struct NowPlayingLyricsArea: View {
 
     private func plainLyrics(_ text: String) -> some View {
         ScrollView {
-            VStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 18) {
                 Color.clear.frame(height: 24)
                 ForEach(Array(splitPlainLines(text).enumerated()), id: \.offset) { _, line in
                     Text(line)
-                        .font(.system(size: 23, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.86))
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity)
+                        .font(.system(size: 26, weight: .bold, design: .default))
+                        .foregroundStyle(.white.opacity(0.55))
+                        .multilineTextAlignment(.leading)
+                        .lineSpacing(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                Color.clear.frame(height: 40)
+                Color.clear.frame(height: 72)
             }
             .padding(.horizontal, 24)
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
         .scrollIndicators(.hidden)
+        .mask(
+            LinearGradient(
+                stops: [
+                    .init(color: .clear, location: 0.0),
+                    .init(color: .black, location: 0.16),
+                    .init(color: .black, location: 0.80),
+                    .init(color: .clear, location: 1.0)
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
     }
 
     private var noLyricsPlaceholder: some View {
@@ -687,7 +703,7 @@ private struct NowPlayingSyncedLyricsView: View {
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottom) {
                     ScrollView {
-                        LazyVStack(spacing: 20) {
+                        LazyVStack(spacing: 18) {
                             Color.clear.frame(height: 24)
                             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                                 let isActive = active.contains(index)
@@ -710,6 +726,18 @@ private struct NowPlayingSyncedLyricsView: View {
                         .frame(maxWidth: .infinity)
                     }
                     .scrollIndicators(.hidden)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .black, location: 0.16),
+                                .init(color: .black, location: 0.80),
+                                .init(color: .clear, location: 1.0)
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
                     .simultaneousGesture(
                         DragGesture(minimumDistance: 6)
                             .onChanged { _ in
@@ -828,18 +856,19 @@ private struct NowPlayingLyricLineRow: View, Equatable {
                     }
                 }
                 .font(Font.system(size: 26, weight: .bold, design: .default))
-                .lineSpacing(2)
+                .lineSpacing(1)
             } else {
                 Text(line.text.isEmpty ? " " : line.text)
                     .font(Font.system(size: 26, weight: .bold, design: .default))
-                    .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.45))
+                    .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.38))
                     .multilineTextAlignment(.leading)
-                    .lineSpacing(2)
+                    .lineSpacing(1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(line.isBackground ? 0.72 : 1.0)
         .scaleEffect(isActive ? 1.04 : 0.96, anchor: .leading)
+        .blur(radius: isActive ? 0 : 0.6)
         .animation(.easeOut(duration: 0.22), value: isActive)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }

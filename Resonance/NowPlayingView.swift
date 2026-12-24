@@ -2,6 +2,7 @@ import SwiftUI
 import Combine
 import AVKit
 import AVFoundation
+import UIKit
 
 @MainActor
 struct NowPlayingView: View {
@@ -15,12 +16,13 @@ struct NowPlayingView: View {
     @State private var singPreparationTask: Task<Void, Never>?
     @State private var isPreparingSing = false
     @State private var singMessage: String?
+    @State private var isShowingPlaybackSpeed = false
 
     private var track: Track? { model.currentTrack }
 
     var body: some View {
         ZStack {
-            AppBackground()
+            nowPlayingBackground(track)
                 .ignoresSafeArea()
 
             Group {
@@ -59,8 +61,16 @@ struct NowPlayingView: View {
             TrackOptionsSheet(target: target)
                 .environmentObject(model)
                 .environmentObject(player)
-                .presentationDetents([.height(500)])
+                .presentationDetents([.fraction(0.85), .large])
                 .presentationDragIndicator(.visible)
+                .presentationBackground(.ultraThinMaterial)
+        }
+        .sheet(isPresented: $isShowingPlaybackSpeed) {
+            PlaybackSpeedSheet()
+                .environmentObject(player)
+                .presentationDetents([.height(390)])
+                .presentationDragIndicator(.visible)
+                .presentationCornerRadius(30)
                 .presentationBackground(.ultraThinMaterial)
         }
         .sheet(isPresented: $isShowingStemModelImporter) {
@@ -242,17 +252,17 @@ struct NowPlayingView: View {
         }
     }
 
+    /// Preparation progress and Sing errors sit in the open space under the header
+    /// so they never cover the lyrics. The vocal slider is the floating edge control.
     @ViewBuilder
-    private func singStatusArea(_ track: Track) -> some View {
-        if player.isSingModeActive {
-            SingVocalSlider()
-        } else if isPreparingSing {
+    private var singStatusBanner: some View {
+        if !player.isSingModeActive && isPreparingSing {
             SingPreparationPill(
                 modelManager: StemModelManager.shared,
                 separator: StemSeparatorService.shared,
                 onCancel: { cancelSingPreparation() }
             )
-        } else if let message = singMessage {
+        } else if !player.isSingModeActive, let message = singMessage {
             SingMessagePill(
                 message: message,
                 onImport: { isShowingStemModelImporter = true },
@@ -322,11 +332,46 @@ struct NowPlayingView: View {
 
     // MARK: Player
 
+    /// Apple Music-style backdrop: the current cover art fills the screen, blurred,
+    /// with a dark overlay. A warm dark tint stands in when there is no artwork.
+    @ViewBuilder
+    private func nowPlayingBackground(_ track: Track?) -> some View {
+        if let track,
+           let image = LibraryStore.shared.artworkThumbnail(named: track.artworkName, maxPixelSize: 480) {
+            GeometryReader { proxy in
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .scaleEffect(1.25)
+                    .blur(radius: 65)
+                    .clipped()
+            }
+            .overlay(Color.black.opacity(0.45))
+        } else {
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.22, green: 0.15, blue: 0.11),
+                        Color(red: 0.06, green: 0.05, blue: 0.05)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+                Color.black.opacity(0.45)
+            }
+        }
+    }
+
     private func playerContent(_ track: Track) -> some View {
         VStack(spacing: 0) {
-            topBar
-                .padding(.horizontal, 20)
+            topBar(track)
+                .padding(.horizontal, 16)
                 .padding(.top, 10)
+
+            singStatusBanner
+                .padding(.horizontal, 24)
+                .padding(.top, 8)
 
             if isShowingLyrics {
                 lyricsSection(track)
@@ -338,7 +383,7 @@ struct NowPlayingView: View {
 
             PlaybackProgressSection()
                 .padding(.horizontal, 24)
-                .padding(.top, 12)
+                .padding(.top, 8)
 
             if let error = player.playbackError {
                 Text(error)
@@ -350,16 +395,12 @@ struct NowPlayingView: View {
             }
 
             controlsSection
-                .padding(.top, 10)
+                .padding(.top, 8)
 
-            singStatusArea(track)
-                .padding(.horizontal, 24)
+            bottomUtilityBar
+                .padding(.horizontal, 22)
                 .padding(.top, 10)
-
-            utilityRow(track)
-                .padding(.horizontal, 30)
-                .padding(.top, 12)
-                .padding(.bottom, 12)
+                .padding(.bottom, 8)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -384,119 +425,93 @@ struct NowPlayingView: View {
                 .padding(.horizontal, 36)
 
             Spacer(minLength: 10)
-
-            trackMetadata(track)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func trackMetadata(_ track: Track) -> some View {
-        VStack(spacing: 4) {
-            Text(track.title)
-                .font(.system(size: 23, weight: .bold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-            Text(track.artist)
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white.opacity(0.65))
-                .lineLimit(1)
-            Text(track.album)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.white.opacity(0.4))
-                .lineLimit(1)
-            Text(metadataLabel(for: track))
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.55))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(Capsule().fill(Color.white.opacity(0.07)))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
-                .padding(.top, 4)
-        }
-        .padding(.horizontal, 24)
-    }
-
     private func lyricsSection(_ track: Track) -> some View {
         VStack(spacing: 0) {
-            compactTrackHeader(track)
+            lyricsSyncPill
                 .padding(.horizontal, 20)
-                .padding(.top, 12)
+                .padding(.top, 4)
                 .padding(.bottom, 6)
-            lyricsOffsetBar
-                .padding(.horizontal, 20)
-                .padding(.bottom, 8)
-            NowPlayingLyricsArea(
-                track: track,
-                importError: $lyricsImportError,
-                onImportLyricsFile: presentLyricsImporter
-            )
+            ZStack(alignment: .bottomTrailing) {
+                NowPlayingLyricsArea(
+                    track: track,
+                    importError: $lyricsImportError,
+                    onImportLyricsFile: presentLyricsImporter
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                singFloatingControl
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 14)
+            }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func compactTrackHeader(_ track: Track) -> some View {
-        HStack(spacing: 12) {
-            ArtworkView(artworkName: track.artworkName, cornerRadius: 12, symbolSize: 34, maxPixelSize: 200)
-                .frame(width: 48, height: 48)
-                .shadow(color: Color.black.opacity(0.4), radius: 8, y: 4)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(track.title)
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                Text(track.artist)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.65))
-                    .lineLimit(1)
-                Text(metadataLabel(for: track))
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.white.opacity(0.5))
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.white.opacity(0.07)))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
-                    .padding(.top, 2)
-            }
-            Spacer(minLength: 4)
-        }
-    }
-
-    private var topBar: some View {
+    private func topBar(_ track: Track) -> some View {
         HStack(spacing: 10) {
             Button {
                 model.closeNowPlaying()
             } label: {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(width: 34, height: 34)
-                    .background(Circle().fill(Color.white.opacity(0.07)))
+                    .foregroundStyle(.white.opacity(0.9))
+                    .frame(width: 36, height: 36)
+                    .background(Circle().fill(Color.white.opacity(0.08)))
+                    .overlay(Circle().strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Back")
-            VStack(alignment: .leading, spacing: 1) {
-                Text("NOW PLAYING")
-                    .font(.system(size: 10.5, weight: .bold))
-                    .tracking(1.4)
-                    .foregroundStyle(.white.opacity(0.5))
-                if let queueAlbum = model.playbackOriginAlbum {
-                    Text("From \(queueAlbum.name)")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.38))
-                        .lineLimit(1)
-                }
+
+            ArtworkView(artworkName: track.artworkName, cornerRadius: 8, symbolSize: 32, maxPixelSize: 200)
+                .frame(width: 42, height: 42)
+                .shadow(color: Color.black.opacity(0.35), radius: 6, y: 3)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title)
+                    .font(.system(size: 15, weight: .bold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                Text(track.artist)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .lineLimit(1)
+                Text(metadataLabel(for: track))
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.08), lineWidth: 0.5))
             }
-            Spacer()
-            HStack(spacing: 10) {
-                singButton
-                equalizerButton
-                AirPlayButton()
-                    .frame(width: 38, height: 38)
-                    .background(Circle().fill(Color.white.opacity(player.isAirPlayActive ? 0.2 : 0.07)))
-                optionsButton
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                model.toggleFavorite(trackId: track.id)
+            } label: {
+                Image(systemName: track.isFavorite ? "heart.fill" : "heart")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(track.isFavorite ? Color.pink : Color.white.opacity(0.85))
+                    .frame(width: 36, height: 36)
+                    .background(
+                        Circle().fill((track.isFavorite ? Color.pink : Color.white).opacity(track.isFavorite ? 0.18 : 0.08))
+                    )
+                    .overlay(
+                        Circle().strokeBorder(
+                            track.isFavorite ? Color.pink.opacity(0.35) : Color.white.opacity(0.10),
+                            lineWidth: 1
+                        )
+                    )
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel(track.isFavorite ? "Remove from favorites" : "Add to favorites")
+
+            optionsButton
         }
     }
 
@@ -517,13 +532,14 @@ struct NowPlayingView: View {
         .accessibilityLabel("Track options")
     }
 
-    private var lyricsOffsetBar: some View {
-        HStack(spacing: 8) {
+    /// Compact Liquid Glass sync capsule under the header, above the lyric fade.
+    private var lyricsSyncPill: some View {
+        HStack(spacing: 6) {
             Text("LYRICS SYNC")
-                .font(.system(size: 10, weight: .bold))
-                .tracking(1.1)
-                .foregroundStyle(.white.opacity(0.45))
-            Spacer(minLength: 4)
+                .font(.system(size: 9.5, weight: .bold))
+                .tracking(1.0)
+                .foregroundStyle(.white.opacity(0.48))
+                .padding(.leading, 4)
             Button {
                 model.changeLyricsOffset(model.lyricsOffsetMs - 100)
             } label: {
@@ -538,12 +554,12 @@ struct NowPlayingView: View {
                 model.changeLyricsOffset(0)
             } label: {
                 Text(formatOffset(model.lyricsOffsetMs))
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(Color.accentColor)
-                    .frame(minWidth: 54)
+                    .frame(minWidth: 48)
                     .padding(.vertical, 5)
-                    .background(Capsule().fill(Color.white.opacity(0.07)))
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Lyrics sync offset")
@@ -559,41 +575,110 @@ struct NowPlayingView: View {
             .disabled(model.lyricsOffsetMs >= 5000)
             .opacity(model.lyricsOffsetMs >= 5000 ? 0.4 : 1)
             .accessibilityLabel("Lyrics sync 0.1 seconds later")
+
+            if model.lyricsOffsetMs != 0 {
+                Button {
+                    model.changeLyricsOffset(0)
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 9, weight: .bold))
+                        Text("0.0s")
+                            .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
+                    }
+                    .foregroundStyle(.white.opacity(0.75))
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset lyrics sync to 0.0 seconds")
+                .transition(.opacity)
+            }
         }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(GlassBackground(cornerRadius: 18))
+        .animation(.easeOut(duration: 0.18), value: model.lyricsOffsetMs != 0)
     }
 
     private func offsetChipLabel(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 11.5, weight: .semibold))
+            .font(.system(size: 11, weight: .semibold))
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            .foregroundStyle(.white.opacity(0.8))
-            .padding(.horizontal, 10)
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(Capsule().fill(Color.white.opacity(0.09)))
     }
 
-    private var singButton: some View {
-        Button {
-            handleSingButtonTap()
-        } label: {
-            Image(systemName: "music.mic")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(player.isSingModeActive ? Color.accentColor : Color.white.opacity(0.8))
-                .frame(width: 38, height: 38)
-                .background(
-                    Circle().fill(player.isSingModeActive ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.07))
-                )
+    /// Floating vertical Liquid Glass Sing control on the lower-right edge of the
+    /// lyrics area. It expands into a vertical vocal slider when Sing mode is active.
+    private var singFloatingControl: some View {
+        Group {
+            if player.isSingModeActive {
+                VStack(spacing: 8) {
+                    Button {
+                        handleSingButtonTap()
+                    } label: {
+                        Image(systemName: "music.mic")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .frame(width: 40, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Turn off Sing mode")
+
+                    Text("\(vocalPercent)%")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.white.opacity(0.8))
+
+                    VerticalVocalSlider(value: Binding(
+                        get: { Double(player.vocalVolume) },
+                        set: { player.vocalVolume = Float($0) }
+                    ))
+                    .frame(width: 34, height: 128)
+                }
+                .padding(.vertical, 10)
+                .padding(.horizontal, 6)
+                .frame(width: 54)
+                .background(GlassBackground(cornerRadius: 27))
                 .overlay(
-                    Circle().strokeBorder(
-                        player.isSingModeActive ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.10),
-                        lineWidth: 1
-                    )
+                    RoundedRectangle(cornerRadius: 27, style: .continuous)
+                        .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
                 )
+                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+            } else {
+                Button {
+                    handleSingButtonTap()
+                } label: {
+                    VStack(spacing: 5) {
+                        Image(systemName: "music.mic")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.9))
+                        Text("SING")
+                            .font(.system(size: 8, weight: .bold))
+                            .tracking(1.0)
+                            .foregroundStyle(.white.opacity(0.55))
+                    }
+                    .frame(width: 54, height: 72)
+                    .background(GlassBackground(cornerRadius: 27))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Sing mode")
+                .accessibilityHint("Separates vocals and instrumental for karaoke playback")
+                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+            }
         }
-        .buttonStyle(.plain)
-        .accessibilityLabel(player.isSingModeActive ? "Turn off Sing mode" : "Sing mode")
-        .accessibilityHint("Separates vocals and instrumental for karaoke playback")
+        .animation(.spring(response: 0.36, dampingFraction: 0.84), value: player.isSingModeActive)
+    }
+
+    private var vocalPercent: Int {
+        Int((max(0, min(1, player.vocalVolume)) * 100).rounded())
     }
 
     private var equalizerButton: some View {
@@ -621,19 +706,12 @@ struct NowPlayingView: View {
     }
 
     private var controlsSection: some View {
-        ZStack {
-            HStack(spacing: 0) {
-                shuffleButton
-                Spacer(minLength: 0)
-                lyricsButton
-            }
-            HStack(spacing: 10) {
-                previousButton
-                playPauseButton
-                nextButton
-            }
+        HStack(spacing: 26) {
+            previousButton
+            playPauseButton
+            nextButton
         }
-        .padding(.horizontal, 20)
+        .frame(maxWidth: .infinity)
     }
 
     private var shuffleButton: some View {
@@ -722,66 +800,56 @@ struct NowPlayingView: View {
         return model.isEQActive ? "\(model.activeEQPresetName), on" : "Flat, on"
     }
 
-    private func utilityRow(_ track: Track) -> some View {
-        let skip = model.prefs.skipIntervalSeconds
-        return HStack(spacing: 12) {
-            Button {
-                player.skipBy(-Double(skip))
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "gobackward")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("−\(skip)s")
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .foregroundStyle(.white.opacity(0.8))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.07)))
+    /// One bottom utility row: Lyrics (left), EQ, AirPlay (center), Speed and
+    /// Shuffle (right). Sing lives on the floating lyrics edge control instead.
+    private var bottomUtilityBar: some View {
+        ZStack {
+            HStack(spacing: 10) {
+                lyricsButton
+                equalizerButton
+                Spacer(minLength: 0)
             }
-            .buttonStyle(.plain)
-
-            Button {
-                player.skipBy(Double(skip))
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "goforward")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text("+\(skip)s")
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .foregroundStyle(.white.opacity(0.8))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.07)))
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                playbackSpeedButton
+                shuffleButton
             }
-            .buttonStyle(.plain)
-
-            Button {
-                model.toggleFavorite(trackId: track.id)
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: track.isFavorite ? "heart.fill" : "heart")
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(track.isFavorite ? "Favorited" : "Favorite")
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                .foregroundStyle(track.isFavorite ? Color.pink : Color.white.opacity(0.8))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill((track.isFavorite ? Color.pink : Color.white).opacity(track.isFavorite ? 0.18 : 0.07))
-                )
-            }
-            .buttonStyle(.plain)
+            AirPlayButton()
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color.white.opacity(player.isAirPlayActive ? 0.2 : 0.07)))
+                .clipShape(Circle())
+                .accessibilityLabel("AirPlay")
         }
+        .frame(maxWidth: .infinity)
+    }
+
+    private var playbackSpeedButton: some View {
+        let isDefaultRate = abs(player.playbackRate - 1.0) < 0.001
+        return Button {
+            isShowingPlaybackSpeed = true
+        } label: {
+            Text(formatPlaybackRate(player.playbackRate))
+                .font(.system(size: 12, weight: .bold, design: .monospaced))
+                .monospacedDigit()
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .foregroundStyle(isDefaultRate ? Color.white.opacity(0.82) : Color.accentColor)
+                .padding(.horizontal, 8)
+                .frame(height: 34)
+                .background(
+                    Capsule().fill(isDefaultRate ? Color.white.opacity(0.07) : Color.accentColor.opacity(0.18))
+                )
+                .overlay(
+                    Capsule().strokeBorder(
+                        isDefaultRate ? Color.white.opacity(0.10) : Color.accentColor.opacity(0.35),
+                        lineWidth: 1
+                    )
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Playback speed")
+        .accessibilityValue(formatPlaybackRate(player.playbackRate))
+        .accessibilityHint("Opens playback speed controls")
     }
 
     private var emptyState: some View {
@@ -812,42 +880,83 @@ struct NowPlayingView: View {
 
 // MARK: - Sing controls
 
-@MainActor
-private struct SingVocalSlider: View {
-    @EnvironmentObject private var player: PlayerEngine
-
-    private var percent: Int {
-        Int((max(0, min(1, player.vocalVolume)) * 100).rounded())
-    }
+/// Vertical glass vocal slider used inside the floating Sing capsule.
+private struct VerticalVocalSlider: View {
+    @Binding var value: Double
+    @State private var isDragging = false
 
     var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: "music.mic")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.accentColor)
-            Text("Vocals")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.85))
-            Slider(
-                value: Binding(
-                    get: { Double(player.vocalVolume) },
-                    set: { player.vocalVolume = Float($0) }
-                ),
-                in: 0...1
+        GeometryReader { geo in
+            let inset: CGFloat = 8
+            let trackHeight = max(1, geo.size.height - inset * 2)
+            let centerX = geo.size.width / 2
+            let centerY = geo.size.height / 2
+            let ratio = CGFloat(max(0, min(1, value)))
+            let bottomY = geo.size.height - inset
+            let topY = inset
+            let thumbY = bottomY - ratio * trackHeight
+            let fillHeight = max(0, bottomY - thumbY)
+
+            ZStack {
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                    .overlay(Capsule().fill(Color.white.opacity(0.10)))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                    .frame(width: 6, height: trackHeight)
+                    .position(x: centerX, y: centerY)
+
+                Capsule()
+                    .fill(Color.white.opacity(0.92))
+                    .overlay(
+                        Capsule().fill(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.95), Color.white.opacity(0.0)],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                        )
+                    )
+                    .frame(width: 6, height: fillHeight)
+                    .position(x: centerX, y: (bottomY + thumbY) / 2)
+
+                Capsule()
+                    .fill(.ultraThinMaterial)
+                    .overlay(Capsule().fill(Color.white.opacity(0.42)))
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 1))
+                    .frame(width: 26, height: 10)
+                    .shadow(color: Color.black.opacity(0.3), radius: 3, y: 1)
+                    .scaleEffect(isDragging ? 1.12 : 1)
+                    .position(x: centerX, y: max(topY, min(bottomY, thumbY)))
+            }
+            .frame(width: geo.size.width, height: geo.size.height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        isDragging = true
+                        let y = min(geo.size.height - inset, max(inset, drag.location.y))
+                        let newRatio = 1 - ((y - inset) / trackHeight)
+                        value = Double(max(0, min(1, newRatio)))
+                    }
+                    .onEnded { _ in
+                        isDragging = false
+                    }
             )
-            .tint(Color.accentColor)
-            .accessibilityLabel("Vocal level")
-            .accessibilityValue("\(percent) percent")
-            Text("\(percent)%")
-                .font(.system(size: 12, weight: .bold, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(.white.opacity(0.75))
-                .frame(minWidth: 38, alignment: .trailing)
+            .animation(.easeOut(duration: 0.12), value: isDragging)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 9)
-        .background(GlassBackground(cornerRadius: 20))
-        .transition(.opacity.combined(with: .move(edge: .top)))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Vocal level")
+        .accessibilityValue("\(Int((value * 100).rounded())) percent")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment:
+                value = min(1, value + 0.05)
+            case .decrement:
+                value = max(0, value - 0.05)
+            @unknown default:
+                break
+            }
+        }
     }
 }
 
@@ -1167,53 +1276,279 @@ private struct AnimatedArtworkLayer: UIViewRepresentable {
 
 // MARK: - Playback progress
 
-/// Isolated progress scrubber. Only this small view observes the high-frequency
-/// time publisher, so the rest of Now Playing does not re-render every frame.
+private let playbackSpeedPresets: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0]
+
+private func formatPlaybackRate(_ rate: Float) -> String {
+    let stepped = (Double(rate) * 20).rounded() / 20
+    var text = String(format: "%.2f", stepped)
+    while text.hasSuffix("0") { text.removeLast() }
+    if text.hasSuffix(".") { text.removeLast() }
+    return text + "x"
+}
+
+private func playbackSpeedPresetLabel(_ rate: Float) -> String {
+    if abs(rate - rate.rounded()) < 0.001 {
+        return String(format: "%.1fx", rate)
+    }
+    return String(format: "%.2fx", rate)
+}
+
+/// Isolated Liquid Glass progress scrubber. Only this small view observes the
+/// high-frequency time publisher, so the rest of Now Playing does not re-render.
 private struct PlaybackProgressSection: View {
     @EnvironmentObject private var player: PlayerEngine
     @State private var isScrubbing = false
     @State private var scrubValue: Double = 0
     @State private var currentTime: Double = 0
 
+    private var duration: Double { max(player.duration, 0.5) }
+
     private var displayedTime: Double {
         isScrubbing ? scrubValue : currentTime
     }
 
-    private var timeBinding: Binding<Double> {
+    private var remainingText: String {
+        let remaining = max(0, player.duration - displayedTime)
+        return "-" + formatTime(remaining)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            GeometryReader { geo in
+                scrubberTrack(width: max(1, geo.size.width), height: geo.size.height)
+            }
+            .frame(height: 26)
+
+            ZStack {
+                HStack {
+                    Text(formatTime(displayedTime))
+                    Spacer()
+                    Text(remainingText)
+                }
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.white.opacity(0.5))
+
+                if player.isSingModeActive {
+                    Text("Sing")
+                        .font(.system(size: 11, weight: .bold))
+                        .tracking(1.0)
+                        .foregroundStyle(Color.accentColor)
+                        .transition(.opacity)
+                }
+            }
+            .animation(.easeOut(duration: 0.2), value: player.isSingModeActive)
+        }
+        .onAppear { currentTime = player.currentTime }
+        .onReceive(player.timePublisher) { newValue in
+            if !isScrubbing { currentTime = newValue }
+        }
+    }
+
+    private func scrubberTrack(width: CGFloat, height: CGFloat) -> some View {
+        let trackHeight: CGFloat = isScrubbing ? 10 : 6
+        let progress = CGFloat(max(0, min(1, displayedTime / duration)))
+        let fillWidth = width * progress
+        let thumbWidth: CGFloat = isScrubbing ? 28 : 14
+        let thumbHeight: CGFloat = isScrubbing ? 20 : 14
+        let thumbX = max(thumbWidth / 2, min(width - thumbWidth / 2, width * progress))
+
+        return ZStack(alignment: .leading) {
+            // Unfilled translucent glass track.
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay(Capsule().fill(Color.white.opacity(0.07)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                .frame(width: width, height: trackHeight)
+
+            // Bright glass fill with a top specular highlight.
+            Capsule()
+                .fill(Color.white.opacity(0.92))
+                .overlay(
+                    Capsule().fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.95), Color.white.opacity(0.0)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                )
+                .frame(width: max(trackHeight, fillWidth), height: trackHeight)
+                .shadow(color: Color.white.opacity(0.28), radius: 6, y: 0)
+                .opacity(fillWidth > 0.5 ? 1 : 0)
+
+            // Glass pill handle that widens while dragging.
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay(Capsule().fill(Color.white.opacity(0.42)))
+                .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 1))
+                .frame(width: thumbWidth, height: thumbHeight)
+                .shadow(color: Color.black.opacity(0.3), radius: 4, y: 2)
+                .position(x: thumbX, y: height / 2)
+        }
+        .frame(width: width, height: height)
+        .contentShape(Rectangle())
+        .animation(.spring(response: 0.25, dampingFraction: 0.82), value: isScrubbing)
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if !isScrubbing {
+                        isScrubbing = true
+                        scrubValue = currentTime
+                        let generator = UIImpactFeedbackGenerator(style: .light)
+                        generator.prepare()
+                        generator.impactOccurred()
+                    }
+                    let x = max(0, min(width, value.location.x))
+                    scrubValue = Double(x / width) * duration
+                }
+                .onEnded { _ in
+                    let upper = player.duration > 0 ? player.duration : scrubValue
+                    let target = max(0, min(scrubValue, upper))
+                    player.seek(to: target)
+                    currentTime = target
+                    isScrubbing = false
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+        )
+    }
+}
+
+// MARK: - Playback speed sheet
+
+private struct PlaybackSpeedSheet: View {
+    @EnvironmentObject private var player: PlayerEngine
+    @Environment(\.dismiss) private var dismiss
+
+    private var rateBinding: Binding<Double> {
         Binding(
-            get: { isScrubbing ? scrubValue : currentTime },
+            get: { Double(player.playbackRate) },
             set: { newValue in
-                isScrubbing = true
-                scrubValue = newValue
+                let stepped = (newValue * 20).rounded() / 20
+                player.playbackRate = Float(max(0.5, min(2.0, stepped)))
             }
         )
     }
 
     var body: some View {
-        VStack(spacing: 4) {
-            Slider(
-                value: timeBinding,
-                in: 0...max(player.duration, 0.5),
-                onEditingChanged: { editing in
-                    if !editing {
-                        player.seek(to: scrubValue)
-                        currentTime = scrubValue
-                        isScrubbing = false
+        ZStack {
+            LinearGradient(
+                colors: [Color.white.opacity(0.06), Color.black.opacity(0.2)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
+
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Playback Speed")
+                            .font(.system(size: 21, weight: .bold))
+                            .foregroundStyle(.white)
+                        Text("Current speed \(formatPlaybackRate(player.playbackRate))")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.6))
+                    }
+                    Spacer(minLength: 8)
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 34, height: 34)
+                            .background(Circle().fill(Color.white.opacity(0.10)))
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Close playback speed")
+                }
+
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(playbackSpeedPresets, id: \.self) { rate in
+                        let selected = abs(player.playbackRate - rate) < 0.001
+                        Button {
+                            player.playbackRate = rate
+                            dismiss()
+                        } label: {
+                            Text(playbackSpeedPresetLabel(rate))
+                                .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                                .foregroundStyle(selected ? Color.black : Color.white.opacity(0.85))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 9)
+                                .background(
+                                    Capsule()
+                                        .fill(selected ? Color.white : Color.white.opacity(0.09))
+                                        .overlay(Capsule().strokeBorder(Color.white.opacity(selected ? 0 : 0.12), lineWidth: 1))
+                                )
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(playbackSpeedPresetLabel(rate)) speed")
+                        .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
-            )
-            .tint(.white)
-            HStack {
-                Text(formatTime(displayedTime))
-                Spacer()
-                Text(formatTime(player.duration))
+
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text("FINE TUNE")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .tracking(1.0)
+                            .foregroundStyle(.white.opacity(0.5))
+                        Spacer()
+                        Text(formatPlaybackRate(player.playbackRate))
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Slider(value: rateBinding, in: 0.5...2.0, step: 0.05)
+                        .tint(.white)
+                        .accessibilityLabel("Fine tune playback speed")
+                        .accessibilityValue(formatPlaybackRate(player.playbackRate))
+                    HStack {
+                        Text("0.5x")
+                        Spacer()
+                        Text("2.0x")
+                    }
+                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.42))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(
+                    RoundedRectangle(cornerRadius: 20, style: .continuous)
+                        .fill(Color.white.opacity(0.06))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.1), lineWidth: 1)
+                        )
+                )
+
+                Button {
+                    player.playbackRate = 1.0
+                } label: {
+                    HStack(spacing: 7) {
+                        Image(systemName: "arrow.counterclockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Reset to 1.0x")
+                            .font(.system(size: 13, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 10)
+                    .background(
+                        Capsule()
+                            .fill(Color.white.opacity(0.10))
+                            .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 1))
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Reset playback speed to 1.0x")
             }
-            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-            .foregroundStyle(.white.opacity(0.5))
-        }
-        .onAppear { currentTime = player.currentTime }
-        .onReceive(player.timePublisher) { newValue in
-            if !isScrubbing { currentTime = newValue }
+            .padding(.horizontal, 18)
+            .padding(.top, 20)
+            .padding(.bottom, 16)
         }
     }
 }

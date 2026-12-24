@@ -19,6 +19,18 @@ final class PlayerEngine: NSObject, ObservableObject {
     let timePublisher = PassthroughSubject<Double, Never>()
     @Published var duration: Double = 0
     @Published var shuffle = false
+    /// Playback speed, clamped to 0.5...2.0. Applied live by timePitch with pitch kept natural.
+    @Published var playbackRate: Float = 1.0 {
+        didSet {
+            let clamped = PlayerEngine.clampedPlaybackRate(playbackRate)
+            if clamped != playbackRate {
+                playbackRate = clamped
+                return
+            }
+            timePitch.rate = clamped
+            updateNowPlayingPlaybackState()
+        }
+    }
     @Published var playbackError: String?
     @Published var isAirPlayActive = false
     @Published var vocalVolume: Float = 1.0 {
@@ -45,9 +57,17 @@ final class PlayerEngine: NSObject, ObservableObject {
     private let engine = AVAudioEngine()
     private let playerNodes: [AVAudioPlayerNode] = [AVAudioPlayerNode(), AVAudioPlayerNode()]
     // An effect node has one input, so a small deck mixer sums both decks into it:
-    // playerNode -> deckMixer -> eqNode -> engine.mainMixerNode.
+    // playerNode -> deckMixer -> timePitch -> eqNode -> engine.mainMixerNode.
+    // Stem playback (stemMixer -> makeup gain) joins at deckMixer bus 2, so both
+    // single-file and Sing playback share the time pitch and EQ chain.
     private let deckMixer = AVAudioMixerNode()
+    private let timePitch = AVAudioUnitTimePitch()
     private let eqNode = AVAudioUnitEQ(numberOfBands: 10)
+
+    static func clampedPlaybackRate(_ rate: Float) -> Float {
+        guard rate.isFinite else { return 1.0 }
+        return max(0.5, min(2.0, rate))
+    }
     private var connectedFormats: [AVAudioFormat?] = [nil, nil]
 
     // Dual sample-locked stem path. Both stem nodes feed stemMixer, a +6 dB
@@ -122,6 +142,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         engine.attach(playerNodes[0])
         engine.attach(playerNodes[1])
         engine.attach(deckMixer)
+        engine.attach(timePitch)
         engine.attach(eqNode)
         engine.attach(vocalPlayerNode)
         engine.attach(instrumentalPlayerNode)
@@ -143,7 +164,10 @@ final class PlayerEngine: NSObject, ObservableObject {
         } else {
             graphFormat = mixerFormat
         }
-        engine.connect(deckMixer, to: eqNode, format: graphFormat)
+        timePitch.rate = PlayerEngine.clampedPlaybackRate(playbackRate)
+        timePitch.pitch = 0
+        engine.connect(deckMixer, to: timePitch, format: graphFormat)
+        engine.connect(timePitch, to: eqNode, format: graphFormat)
         engine.connect(eqNode, to: engine.mainMixerNode, format: graphFormat)
         engine.connect(stemMixer, to: stemMakeupGain, format: graphFormat)
         engine.connect(stemMakeupGain, to: deckMixer, fromBus: 0, toBus: 2, format: graphFormat)
@@ -289,6 +313,8 @@ final class PlayerEngine: NSObject, ObservableObject {
         cc.changePlaybackPositionCommand.isEnabled = true
         cc.changePlaybackPositionCommand.addTarget { [weak self] event in
             guard let e = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            // positionTime is media time. seek(to:) maps it to source frames, so it
+            // stays correct at any playback rate.
             DispatchQueue.main.async { self?.seek(to: e.positionTime) }
             return .success
         }
@@ -335,8 +361,8 @@ final class PlayerEngine: NSObject, ObservableObject {
             MPMediaItemPropertyPlaybackDuration: duration > 0 ? duration : track.duration,
             MPMediaItemPropertyArtwork: MPMediaItemArtwork(boundsSize: artwork.size) { _ in artwork },
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
-            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
-            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(playbackRate) : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: Double(playbackRate)
         ]
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         if #available(iOS 13.0, *) {
@@ -357,7 +383,8 @@ final class PlayerEngine: NSObject, ObservableObject {
         if nowPlayingTrackId == track.id,
            var info = MPNowPlayingInfoCenter.default().nowPlayingInfo {
             info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = currentTime
-            info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+            info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(playbackRate) : 0.0
+            info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(playbackRate)
             info[MPMediaItemPropertyPlaybackDuration] = duration > 0 ? duration : track.duration
             MPNowPlayingInfoCenter.default().nowPlayingInfo = info
             if #available(iOS 13.0, *) {
@@ -374,7 +401,8 @@ final class PlayerEngine: NSObject, ObservableObject {
     private func updateNowPlayingProgress(_ time: Double) {
         guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { return }
         info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = time
-        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? 1.0 : 0.0
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(playbackRate) : 0.0
+        info[MPNowPlayingInfoPropertyDefaultPlaybackRate] = Double(playbackRate)
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         if #available(iOS 13.0, *) {
@@ -782,10 +810,7 @@ final class PlayerEngine: NSObject, ObservableObject {
     private func exactCurrentTimestamp() -> Double {
         let node: AVAudioPlayerNode = isSingModeActive ? instrumentalPlayerNode : playerNodes[activeDeck]
         if let nodeTime = node.lastRenderTime, let playerTime = node.playerTime(forNodeTime: nodeTime) {
-            let elapsed = max(0, Double(playerTime.sampleTime) / max(1, playerTime.sampleRate))
-            let t = activeStartTime + elapsed
-            let upper = duration > 0 ? duration : t
-            return max(0, min(t, upper))
+            return clampedSourceTime(sourceTime(from: playerTime))
         }
         return currentTime
     }
@@ -1255,13 +1280,24 @@ final class PlayerEngine: NSObject, ObservableObject {
         updatePlaybackTime()
     }
 
+    /// Converts a player node time into heard source-media seconds. The time pitch
+    /// node pulls source frames from the player at the current rate, so the player's
+    /// sample time is already in media time and advances at the playback rate. That
+    /// keeps elapsed, remaining duration, lyrics and Lock Screen time on one clock.
+    private func sourceTime(from playerTime: AVAudioTime) -> Double {
+        let elapsed = max(0, Double(playerTime.sampleTime) / max(1, playerTime.sampleRate))
+        return activeStartTime + elapsed
+    }
+
+    private func clampedSourceTime(_ t: Double) -> Double {
+        let upper = duration > 0 ? duration : t
+        return max(0, min(t, upper))
+    }
+
     private func updatePlaybackTime() {
         let node: AVAudioPlayerNode = isSingModeActive ? instrumentalPlayerNode : playerNodes[activeDeck]
         if let nodeTime = node.lastRenderTime, let playerTime = node.playerTime(forNodeTime: nodeTime) {
-            let elapsed = max(0, Double(playerTime.sampleTime) / max(1, playerTime.sampleRate))
-            let t = activeStartTime + elapsed
-            let upper = duration > 0 ? duration : t
-            setCurrentTime(max(0, min(t, upper)))
+            setCurrentTime(clampedSourceTime(sourceTime(from: playerTime)))
         }
         if abs(currentTime - lastNowPlayingUpdate) >= 1.0 {
             updateNowPlayingProgress(currentTime)
