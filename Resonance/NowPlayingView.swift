@@ -115,14 +115,20 @@ struct NowPlayingView: View {
 
     /// Expands the vertical vocal slider and starts the 1.5 second auto-minimize timer.
     private func expandSingSlider() {
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
             isSingSliderExpanded = true
         }
         scheduleSingSliderCollapse()
     }
 
+    /// Cancels the 1.5 second timer when a touch or drag starts on the vocal slider.
+    private func beginSingSliderInteraction() {
+        singSliderCollapseTask?.cancel()
+        singSliderCollapseTask = nil
+    }
+
     /// Restarts the 1.5 second timer after any touch or drag on the vocal slider.
-    private func noteSingSliderInteraction() {
+    private func endSingSliderInteraction() {
         guard player.isSingModeActive, isSingSliderExpanded else { return }
         scheduleSingSliderCollapse()
     }
@@ -132,7 +138,7 @@ struct NowPlayingView: View {
         singSliderCollapseTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 1_500_000_000)
             guard !Task.isCancelled else { return }
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.82)) {
                 isSingSliderExpanded = false
             }
             singSliderCollapseTask = nil
@@ -414,12 +420,20 @@ struct NowPlayingView: View {
                 .padding(.horizontal, 24)
                 .padding(.top, 8)
 
-            if isShowingLyrics {
-                lyricsSection(track)
-                    .transition(.opacity)
-            } else {
-                artworkSection(track)
-                    .transition(.opacity)
+            Group {
+                if isShowingLyrics {
+                    lyricsSection(track)
+                        .transition(.opacity)
+                } else {
+                    artworkSection(track)
+                        .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottomTrailing) {
+                singFloatingControl
+                    .padding(.trailing, 10)
+                    .padding(.bottom, 14)
             }
 
             PlaybackProgressSection()
@@ -476,18 +490,11 @@ struct NowPlayingView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
                 .padding(.bottom, 6)
-            ZStack(alignment: .bottomTrailing) {
-                NowPlayingLyricsArea(
-                    track: track,
-                    importError: $lyricsImportError,
-                    onImportLyricsFile: presentLyricsImporter
-                )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                singFloatingControl
-                    .padding(.trailing, 10)
-                    .padding(.bottom, 14)
-            }
+            NowPlayingLyricsArea(
+                track: track,
+                importError: $lyricsImportError,
+                onImportLyricsFile: presentLyricsImporter
+            )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -655,94 +662,35 @@ struct NowPlayingView: View {
             .background(Capsule().fill(Color.white.opacity(0.09)))
     }
 
-    /// Floating vertical Liquid Glass Sing control on the lower-right edge of the
-    /// lyrics area. It expands into a vertical vocal slider when Sing mode is active,
-    /// then auto-minimizes to a compact microphone pill after 1.5 seconds of no touch.
+    /// One shared vertical Liquid Glass Sing control. It floats on the lower-right
+    /// edge of both the artwork Now Playing view and the lyrics Now Playing view.
     private var singFloatingControl: some View {
-        Group {
-            if player.isSingModeActive && isSingSliderExpanded {
-                VStack(spacing: 8) {
-                    Button {
-                        handleSingButtonTap()
-                    } label: {
-                        Image(systemName: "music.mic")
-                            .font(.system(size: 16, weight: .semibold))
-                            .foregroundStyle(Color.accentColor)
-                            .frame(width: 40, height: 34)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Turn off Sing mode")
-
-                    Text("\(vocalPercent)%")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundStyle(.white.opacity(0.8))
-
-                    VerticalVocalSlider(
-                        value: Binding(
-                            get: { Double(player.vocalVolume) },
-                            set: { player.vocalVolume = Float($0) }
-                        ),
-                        onInteraction: { noteSingSliderInteraction() }
-                    )
-                    .frame(width: 34, height: 128)
-                }
-                .padding(.vertical, 10)
-                .padding(.horizontal, 6)
-                .frame(width: 54)
-                .background(GlassBackground(cornerRadius: 27))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 27, style: .continuous)
-                        .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
-                )
-                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
-            } else if player.isSingModeActive {
-                Button {
+        SingVocalCapsuleControl(
+            isExpanded: isSingSliderExpanded,
+            isSingModeActive: player.isSingModeActive,
+            value: Binding(
+                get: { Double(player.vocalVolume) },
+                set: { player.vocalVolume = Float($0) }
+            ),
+            onCompactTap: {
+                if player.isSingModeActive {
                     expandSingSlider()
-                } label: {
-                    Image(systemName: "music.mic")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 54, height: 54)
-                        .background(GlassBackground(cornerRadius: 27))
-                        .overlay(
-                            Circle()
-                                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Show vocal slider")
-                .accessibilityHint("Expands the Sing vocal slider")
-                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
-            } else {
-                Button {
+                } else {
                     handleSingButtonTap()
-                } label: {
-                    VStack(spacing: 5) {
-                        Image(systemName: "music.mic")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundStyle(.white.opacity(0.9))
-                        Text("SING")
-                            .font(.system(size: 8, weight: .bold))
-                            .tracking(1.0)
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                    .frame(width: 54, height: 72)
-                    .background(GlassBackground(cornerRadius: 27))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Sing mode")
-                .accessibilityHint("Separates vocals and instrumental for karaoke playback")
-                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+            },
+            onTurnOff: {
+                handleSingButtonTap()
+            },
+            onInteractionBegan: {
+                beginSingSliderInteraction()
+            },
+            onInteractionEnded: {
+                endSingSliderInteraction()
             }
-        }
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.isSingModeActive)
-        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: isSingSliderExpanded)
-    }
-
-    private var vocalPercent: Int {
-        Int((max(0, min(1, player.vocalVolume)) * 100).rounded())
+        )
+        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: isSingSliderExpanded)
+        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: player.isSingModeActive)
     }
 
     private var equalizerButton: some View {
@@ -974,75 +922,107 @@ struct NowPlayingView: View {
 
 // MARK: - Sing controls
 
-/// Vertical, thumb-less glass vocal slider used inside the floating Sing capsule.
-private struct VerticalVocalSlider: View {
+/// Shared vertical Liquid Glass Sing capsule used on the lower-right edge of both
+/// the artwork and lyrics Now Playing views. The whole capsule is the slider when
+/// expanded; it morphs upward from a 44pt mic circle and back after 1.5 seconds.
+private struct SingVocalCapsuleControl: View {
+    let isExpanded: Bool
+    let isSingModeActive: Bool
     @Binding var value: Double
-    var onInteraction: () -> Void = {}
+    let onCompactTap: () -> Void
+    let onTurnOff: () -> Void
+    let onInteractionBegan: () -> Void
+    let onInteractionEnded: () -> Void
+
     @State private var isDragging = false
 
+    private let capsuleWidth: CGFloat = 44
+    private let compactHeight: CGFloat = 44
+    private let expandedHeight: CGFloat = 118
+    /// The mic icon sits near the bottom; the fill changes its color when it reaches it.
+    private let fillCoversMicThreshold: Double = 0.20
+
+    private var ratio: Double { max(0, min(1, value)) }
+
+    private var fillCoversMic: Bool { ratio > fillCoversMicThreshold }
+
+    private var micColor: Color {
+        guard isExpanded else { return isSingModeActive ? Color.accentColor : Color.white }
+        return fillCoversMic ? Color.black : Color.white
+    }
+
     var body: some View {
-        GeometryReader { geo in
-            let inset: CGFloat = 8
-            let trackHeight = max(1, geo.size.height - inset * 2)
-            let trackWidth: CGFloat = isDragging ? 12 : 8
-            let centerX = geo.size.width / 2
-            let centerY = geo.size.height / 2
-            let ratio = CGFloat(max(0, min(1, value)))
-            let bottomY = geo.size.height - inset
-            let fillHeight = ratio * trackHeight
-
-            ZStack {
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(Color.white.opacity(0.10)))
-                    .overlay(
-                        Capsule().strokeBorder(
-                            Color.white.opacity(isDragging ? 0.5 : 0.14),
-                            lineWidth: 1
-                        )
-                    )
-                    .frame(width: trackWidth, height: trackHeight)
-                    .shadow(color: Color.white.opacity(isDragging ? 0.35 : 0), radius: isDragging ? 8 : 0)
-                    .position(x: centerX, y: centerY)
-
-                Capsule()
-                    .fill(Color.white.opacity(0.92))
-                    .overlay(
-                        Capsule().fill(
-                            LinearGradient(
-                                colors: [Color.white.opacity(0.95), Color.white.opacity(0.0)],
-                                startPoint: .leading,
-                                endPoint: .trailing
-                            )
-                        )
-                    )
-                    .frame(width: trackWidth, height: max(0, fillHeight))
-                    .shadow(color: Color.white.opacity(0.28), radius: 5)
-                    .opacity(fillHeight > 0.5 ? 1 : 0)
-                    .position(x: centerX, y: bottomY - fillHeight / 2)
+        ZStack(alignment: .bottom) {
+            if isExpanded {
+                fillLayer
+                micIcon
+                    .padding(.bottom, 12)
+                    .allowsHitTesting(false)
+                turnOffButton
+            } else {
+                micIcon
+                    .frame(width: capsuleWidth, height: compactHeight)
+                    .allowsHitTesting(false)
             }
-            .frame(width: geo.size.width, height: geo.size.height)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { drag in
-                        isDragging = true
-                        let y = min(geo.size.height - inset, max(inset, drag.location.y))
-                        let newRatio = 1 - ((y - inset) / trackHeight)
-                        value = Double(max(0, min(1, newRatio)))
-                        onInteraction()
-                    }
-                    .onEnded { _ in
-                        isDragging = false
-                        onInteraction()
-                    }
-            )
-            .animation(.spring(response: 0.25, dampingFraction: 0.82), value: isDragging)
         }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Vocal level")
-        .accessibilityValue("\(Int((value * 100).rounded())) percent")
+        .frame(width: capsuleWidth, height: isExpanded ? expandedHeight : compactHeight, alignment: .bottom)
+        .clipShape(Capsule())
+        .glassEffect(.regular.interactive(), in: .capsule)
+        .contentShape(Capsule())
+        .overlay {
+            if !isExpanded {
+                Button(action: onCompactTap) {
+                    Color.clear
+                        .frame(width: capsuleWidth, height: compactHeight)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(isSingModeActive ? "Show vocal slider" : "Sing mode")
+                .accessibilityHint(
+                    isSingModeActive
+                        ? "Expands the Sing vocal slider"
+                        : "Separates vocals and instrumental for karaoke playback"
+                )
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { drag in
+                    guard isExpanded else { return }
+                    if !isDragging {
+                        isDragging = true
+                        onInteractionBegan()
+                    }
+                    let height = max(1, expandedHeight)
+                    let y = max(0, min(height, drag.location.y))
+                    let clamped = max(0, min(1, Double(1 - y / height)))
+                    let previous = ratio
+                    if clamped != previous {
+                        if clamped <= 0.001 && previous > 0.001 {
+                            playEdgeHaptic()
+                        } else if clamped >= 0.999 && previous < 0.999 {
+                            playEdgeHaptic()
+                        }
+                    }
+                    value = clamped
+                }
+                .onEnded { _ in
+                    guard isExpanded else { return }
+                    isDragging = false
+                    onInteractionEnded()
+                },
+            including: isExpanded ? .all : .none
+        )
+        .animation(.spring(response: 0.38, dampingFraction: 0.82), value: isExpanded)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(isExpanded ? "Vocal level" : "Sing mode")
+        .accessibilityValue(
+            isExpanded
+                ? "\(Int((ratio * 100).rounded())) percent"
+                : (isSingModeActive ? "Active" : "Off")
+        )
         .accessibilityAdjustableAction { direction in
+            guard isExpanded else { return }
             switch direction {
             case .increment:
                 value = min(1, value + 0.05)
@@ -1052,6 +1032,54 @@ private struct VerticalVocalSlider: View {
                 break
             }
         }
+    }
+
+    private var fillLayer: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .bottom) {
+                Rectangle()
+                    .fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.98), Color.white.opacity(0.86)],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .frame(height: max(0, geo.size.height * CGFloat(ratio)))
+                    .animation(.easeOut(duration: 0.12), value: value)
+            }
+            .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private var micIcon: some View {
+        Image(systemName: "music.mic")
+            .font(.system(size: 17, weight: .semibold))
+            .foregroundStyle(micColor)
+            .frame(width: capsuleWidth, height: 24)
+    }
+
+    private var turnOffButton: some View {
+        VStack {
+            Button(action: onTurnOff) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(ratio > 0.9 ? Color.black.opacity(0.8) : Color.white.opacity(0.75))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Turn off Sing mode")
+            Spacer(minLength: 0)
+        }
+        .frame(width: capsuleWidth, height: expandedHeight, alignment: .top)
+    }
+
+    private func playEdgeHaptic() {
+        let generator = UIImpactFeedbackGenerator(style: .light)
+        generator.prepare()
+        generator.impactOccurred(intensity: 0.7)
     }
 }
 
@@ -1441,43 +1469,47 @@ private struct PlaybackProgressSection: View {
     }
 
     private func scrubberTrack(width: CGFloat, height: CGFloat) -> some View {
-        let trackHeight: CGFloat = isScrubbing ? 12 : 7
+        let trackHeight: CGFloat = isScrubbing ? 13 : 7
         let progress = CGFloat(max(0, min(1, displayedTime / duration)))
         let fillWidth = width * progress
 
         return ZStack(alignment: .leading) {
-            // Continuous translucent glass track with a bright specular edge while dragging.
+            // Native Liquid Glass capsule track with a stronger specular edge while dragging.
             Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(Capsule().fill(Color.white.opacity(0.07)))
+                .fill(.clear)
+                .frame(width: width, height: trackHeight)
+                .glassEffect(.regular.interactive(), in: .capsule)
                 .overlay(
                     Capsule().strokeBorder(
-                        Color.white.opacity(isScrubbing ? 0.5 : 0.14),
-                        lineWidth: 1
-                    )
-                )
-                .frame(width: width, height: trackHeight)
-                .shadow(color: Color.white.opacity(isScrubbing ? 0.35 : 0), radius: isScrubbing ? 10 : 0)
-
-            // Bright luminous glass fill with a top specular highlight. No knob.
-            Capsule()
-                .fill(Color.white.opacity(0.92))
-                .overlay(
-                    Capsule().fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.95), Color.white.opacity(0.0)],
+                            colors: [
+                                Color.white.opacity(isScrubbing ? 0.85 : 0.32),
+                                Color.white.opacity(isScrubbing ? 0.35 : 0.08)
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
-                        )
+                        ),
+                        lineWidth: isScrubbing ? 1.2 : 0.75
+                    )
+                )
+                .shadow(color: Color.white.opacity(isScrubbing ? 0.4 : 0), radius: isScrubbing ? 10 : 0)
+
+            // Luminous white glass progress fill from the left. No knob.
+            Capsule()
+                .fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.98), Color.white.opacity(0.8)],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
                 )
                 .frame(width: max(trackHeight, fillWidth), height: trackHeight)
-                .shadow(color: Color.white.opacity(isScrubbing ? 0.45 : 0.28), radius: 6, y: 0)
+                .shadow(color: Color.white.opacity(isScrubbing ? 0.5 : 0.3), radius: isScrubbing ? 7 : 5, y: 0)
                 .opacity(fillWidth > 0.5 ? 1 : 0)
         }
         .frame(width: width, height: height)
         .contentShape(Rectangle())
-        .animation(.spring(response: 0.25, dampingFraction: 0.82), value: isScrubbing)
+        .animation(.spring(response: 0.28, dampingFraction: 0.78), value: isScrubbing)
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { value in
@@ -1497,7 +1529,9 @@ private struct PlaybackProgressSection: View {
                     player.seek(to: target)
                     currentTime = target
                     isScrubbing = false
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    let generator = UIImpactFeedbackGenerator(style: .light)
+                    generator.prepare()
+                    generator.impactOccurred()
                 }
         )
     }

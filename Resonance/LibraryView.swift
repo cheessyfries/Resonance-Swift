@@ -412,43 +412,65 @@ struct AlbumDetailView: View {
                                 Text("\(album.tracks.count) \(album.tracks.count == 1 ? "track" : "tracks")")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(.white.opacity(0.45))
-                                HStack(spacing: 8) {
-                                    Button {
-                                        let ids = album.tracks.map { $0.id }
-                                        if let first = album.tracks.first {
-                                            model.playFromList(track: first, queueIds: ids, originAlbum: album)
-                                        }
-                                        dismiss()
-                                    } label: {
-                                        PrimaryButtonLabel(title: "Play Album", systemImage: "play.fill")
-                                    }
-                                    .buttonStyle(.plain)
-
-                                    Button {
-                                        model.shufflePlay(album.tracks, originAlbum: album)
-                                        dismiss()
-                                    } label: {
-                                        HStack(spacing: 6) {
-                                            Image(systemName: "shuffle")
-                                            Text("Shuffle")
-                                                .lineLimit(1)
-                                        }
-                                        .font(.system(size: 14, weight: .semibold))
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .foregroundStyle(.white)
-                                        .padding(.horizontal, 14)
-                                        .padding(.vertical, 11)
-                                        .background(GlassBackground(cornerRadius: 22))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(album.tracks.isEmpty)
-                                    .opacity(album.tracks.isEmpty ? 0.45 : 1)
-                                    .accessibilityLabel("Shuffle Play Album")
-                                }
-                                .padding(.top, 4)
                             }
                             Spacer(minLength: 0)
                         }
+                        HStack(spacing: 12) {
+                            Button {
+                                let ids = album.tracks.map { $0.id }
+                                if let first = album.tracks.first {
+                                    model.playFromList(track: first, queueIds: ids, originAlbum: album)
+                                }
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "play.fill")
+                                    Text("Play Album")
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                }
+                                .font(.system(size: 15, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, 12)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(Capsule().fill(Color.white))
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
+                            .disabled(album.tracks.isEmpty)
+                            .opacity(album.tracks.isEmpty ? 0.45 : 1)
+                            .accessibilityLabel("Play Album")
+
+                            Button {
+                                model.shufflePlay(album.tracks, originAlbum: album)
+                                dismiss()
+                            } label: {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "shuffle")
+                                    Text("Shuffle")
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                }
+                                .font(.system(size: 14, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 11)
+                                .background(GlassBackground(cornerRadius: 22))
+                            }
+                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
+                            .disabled(album.tracks.isEmpty)
+                            .opacity(album.tracks.isEmpty ? 0.45 : 1)
+                            .accessibilityLabel("Shuffle Play Album")
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 2)
                         let ids = album.tracks.map { $0.id }
                         ForEach(album.tracks) { track in
                             TrackRow(track: track, queueIds: ids, originAlbum: album)

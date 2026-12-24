@@ -116,7 +116,7 @@ struct SettingsView: View {
                     .opacity(model.tracks.isEmpty ? 0.4 : 1)
                 }
 
-                Text("Resonance • Native SwiftUI rewrite for iOS 18+")
+                Text("Resonance • Native SwiftUI rewrite for iOS 27+")
                     .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(.white.opacity(0.35))
                     .frame(maxWidth: .infinity)
