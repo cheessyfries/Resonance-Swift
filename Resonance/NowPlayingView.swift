@@ -824,31 +824,29 @@ struct NowPlayingView: View {
     }
 
     private var playbackSpeedButton: some View {
-        let isDefaultRate = abs(player.playbackRate - 1.0) < 0.001
+        let rate = player.playbackRate
+        let isDefaultRate = abs(rate - 1.0) < 0.001
+        let rateText: String = formatPlaybackRate(rate)
+        let foreground: Color = isDefaultRate ? Color.white.opacity(0.82) : Color.accentColor
+        let fillColor: Color = isDefaultRate ? Color.white.opacity(0.07) : Color.accentColor.opacity(0.18)
+        let borderColor: Color = isDefaultRate ? Color.white.opacity(0.10) : Color.accentColor.opacity(0.35)
         return Button {
             isShowingPlaybackSpeed = true
         } label: {
-            Text(formatPlaybackRate(player.playbackRate))
+            Text(rateText)
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .monospacedDigit()
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(isDefaultRate ? Color.white.opacity(0.82) : Color.accentColor)
+                .foregroundStyle(foreground)
                 .padding(.horizontal, 8)
                 .frame(height: 34)
-                .background(
-                    Capsule().fill(isDefaultRate ? Color.white.opacity(0.07) : Color.accentColor.opacity(0.18))
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        isDefaultRate ? Color.white.opacity(0.10) : Color.accentColor.opacity(0.35),
-                        lineWidth: 1
-                    )
-                )
+                .background(Capsule().fill(fillColor))
+                .overlay(Capsule().strokeBorder(borderColor, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Playback speed")
-        .accessibilityValue(formatPlaybackRate(player.playbackRate))
+        .accessibilityValue(rateText)
         .accessibilityHint("Opens playback speed controls")
     }
 
@@ -1467,25 +1465,26 @@ private struct PlaybackSpeedSheet: View {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
                     ForEach(playbackSpeedPresets, id: \.self) { rate in
                         let selected = abs(player.playbackRate - rate) < 0.001
+                        let label: String = playbackSpeedPresetLabel(rate)
+                        let textColor: Color = selected ? Color.black : Color.white.opacity(0.85)
+                        let chipFill: Color = selected ? Color.white : Color.white.opacity(0.09)
+                        let chipBorder: Color = selected ? Color.clear : Color.white.opacity(0.12)
                         Button {
                             player.playbackRate = rate
                             dismiss()
                         } label: {
-                            Text(playbackSpeedPresetLabel(rate))
+                            Text(label)
                                 .font(.system(size: 13.5, weight: .semibold, design: .monospaced))
                                 .monospacedDigit()
                                 .lineLimit(1)
-                                .foregroundStyle(selected ? Color.black : Color.white.opacity(0.85))
+                                .foregroundStyle(textColor)
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)
-                                .background(
-                                    Capsule()
-                                        .fill(selected ? Color.white : Color.white.opacity(0.09))
-                                        .overlay(Capsule().strokeBorder(Color.white.opacity(selected ? 0 : 0.12), lineWidth: 1))
-                                )
+                                .background(Capsule().fill(chipFill))
+                                .overlay(Capsule().strokeBorder(chipBorder, lineWidth: 1))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(playbackSpeedPresetLabel(rate)) speed")
+                        .accessibilityLabel("\(label) speed")
                         .accessibilityAddTraits(selected ? .isSelected : [])
                     }
                 }
