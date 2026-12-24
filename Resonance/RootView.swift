@@ -137,16 +137,16 @@ struct MiniPlayerPill: View {
 
     var body: some View {
         if let track = model.currentTrack {
-            HStack(spacing: 4) {
+            HStack(spacing: 10) {
                 Button {
                     model.openNowPlaying()
                 } label: {
                     HStack(spacing: 10) {
                         ZStack {
-                            MiniPlayerArtwork(artworkName: track.artworkName, size: 38)
+                            MiniPlayerArtwork(artworkName: track.artworkName, size: 34)
                             MiniPlayerProgressRing()
                         }
-                        .frame(width: 44, height: 44)
+                        .frame(width: 36, height: 36)
                         VStack(alignment: .leading, spacing: 1) {
                             MiniPlayerMarqueeText(
                                 text: track.title,
@@ -165,6 +165,7 @@ struct MiniPlayerPill: View {
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .clipped()
+                        .layoutPriority(1)
                         .id(track.id)
                     }
                     .padding(.leading, 10)
@@ -174,33 +175,35 @@ struct MiniPlayerPill: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open Now Playing for \(track.title)")
 
-                Button {
-                    player.togglePlay()
-                } label: {
-                    Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                        .font(.system(size: 16, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
+                HStack(spacing: 16) {
+                    Button {
+                        player.togglePlay()
+                    } label: {
+                        Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
+                            .font(.system(size: 16, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(player.isPlaying ? "Pause" : "Play")
 
-                Button {
-                    player.next()
-                } label: {
-                    Image(systemName: "forward.end.fill")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                        .frame(width: 40, height: 40)
-                        .contentShape(Rectangle())
+                    Button {
+                        player.next()
+                    } label: {
+                        Image(systemName: "forward.end.fill")
+                            .font(.system(size: 15, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Next track")
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Next track")
             }
             .padding(.trailing, 14)
-            .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
+            .frame(height: 54)
             .matchedTransitionSource(id: "nowPlayingCard", in: playerNamespace)
         }
     }
@@ -209,7 +212,7 @@ struct MiniPlayerPill: View {
 /// Circular mini-player artwork that never stretches or compresses inside the pill.
 struct MiniPlayerArtwork: View {
     let artworkName: String?
-    var size: CGFloat = 38
+    var size: CGFloat = 34
 
     private var image: UIImage? {
         LibraryStore.shared.artworkThumbnail(named: artworkName, maxPixelSize: 160)
@@ -258,7 +261,7 @@ private struct MiniPlayerProgressRing: View {
                 .stroke(Color.white, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .frame(width: 44, height: 44)
+        .frame(width: 36, height: 36)
         .onAppear { updateProgress(player.currentTime) }
         .onReceive(player.timePublisher) { newValue in
             updateProgress(newValue)

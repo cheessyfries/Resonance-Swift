@@ -72,7 +72,18 @@ struct StatusBarFadeBar: View {
                 )
             }
             .frame(maxWidth: .infinity)
-            .frame(height: topInset)
+            .frame(height: topInset + 28)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0.0),
+                        .init(color: .black, location: 0.55),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            )
             .ignoresSafeArea(edges: .top)
             .opacity(opacity)
             .allowsHitTesting(false)
