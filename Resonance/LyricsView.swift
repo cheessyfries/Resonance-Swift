@@ -723,8 +723,27 @@ private final class SyncedLyricsState: ObservableObject {
 
     @Published private(set) var snapshot = Snapshot()
 
-    func update(time: Double, lines: [LyricLine]) {
+    private var lastAdjustedTime: Double?
+    private var lastOffsetSeconds: Double?
+    private var lastTrackId: String?
+
+    /// Lets the next tick recompute the scroll target freely, for an explicit seek
+    /// such as tapping a lyric line.
+    func resetTracking() {
+        lastAdjustedTime = nil
+    }
+
+    func update(time: Double, offsetSeconds: Double, trackId: String?, lines: [LyricLine]) {
+        if trackId != lastTrackId {
+            lastTrackId = trackId
+            lastAdjustedTime = nil
+            lastOffsetSeconds = nil
+            snapshot = Snapshot()
+        }
+
         guard !lines.isEmpty else {
+            lastAdjustedTime = time
+            lastOffsetSeconds = offsetSeconds
             if snapshot.activeLineIndices.isEmpty && snapshot.scrollTargetIndex == 0 { return }
             snapshot = Snapshot()
             return
@@ -735,11 +754,20 @@ private final class SyncedLyricsState: ObservableObject {
             active.insert(index)
         }
 
-        // Auto-scroll follows the last line whose own start and end range is active.
-        var target = min(max(snapshot.scrollTargetIndex, 0), lines.count - 1)
-        if let lastActive = lines.lastIndex(where: { $0.isScrollActive(at: time) }) {
-            target = lastActive
-        }
+        let previousTime = lastAdjustedTime
+        let previousOffset = lastOffsetSeconds
+        let movedBackward = previousTime.map { time < $0 - 0.5 } ?? true
+        let offsetLoweredTime = previousOffset.map { offsetSeconds < $0 - 0.0001 } ?? false
+        let allowBackward = movedBackward || offsetLoweredTime
+        lastAdjustedTime = time
+        lastOffsetSeconds = offsetSeconds
+
+        // Scroll target is the line with the latest start time that has begun. It
+        // stays on that line after its end time passes. During forward playback it
+        // never moves back; a backward seek or a lower sync offset may move it back.
+        let computed = lines.lastIndex(where: { time >= $0.startTime }) ?? 0
+        let previous = min(max(snapshot.scrollTargetIndex, 0), lines.count - 1)
+        let target = allowBackward ? computed : max(previous, computed)
 
         if active != snapshot.activeLineIndices || target != snapshot.scrollTargetIndex {
             snapshot = Snapshot(activeLineIndices: active, scrollTargetIndex: target)
@@ -753,6 +781,7 @@ private struct SyncedLyricsTicker: View {
     let lines: [LyricLine]
     let clock: LyricClock
     let offsetSeconds: Double
+    let trackId: String?
     let state: SyncedLyricsState
 
     var body: some View {
@@ -770,7 +799,7 @@ private struct SyncedLyricsTicker: View {
 
     private func tick(at date: Date) {
         let time = max(0, clock.time(at: date) + offsetSeconds)
-        state.update(time: time, lines: lines)
+        state.update(time: time, offsetSeconds: offsetSeconds, trackId: trackId, lines: lines)
     }
 }
 
@@ -872,6 +901,7 @@ struct SyncedLyricsList: View {
                     lines: lines,
                     clock: clock,
                     offsetSeconds: offsetSeconds,
+                    trackId: player.currentTrackId,
                     state: state
                 )
 
@@ -917,6 +947,7 @@ struct SyncedLyricsList: View {
         if !player.isPlaying {
             player.resume()
         }
+        state.resetTracking()
 
         lastUserScrollAt = .distantPast
         userScrolledRecently = false
