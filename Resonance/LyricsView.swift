@@ -62,59 +62,19 @@ struct FlowLayout: Layout {
 // MARK: - Word rendering
 
 /// Draws one word by concatenating its syllable Text values. Text addition keeps
-/// native kerning and zero gap between syllables. Each syllable keeps its own
-/// start and end time for karaoke highlighting.
+/// native kerning and zero gap between syllables. A word switches only between
+/// the lit and dim colors, so the active row reacts at word rate.
 struct LyricWordView: View {
     let word: LyricWord
-    let isActive: Bool
-    let isPast: Bool
-    let time: Double
-    let wordSyncEnabled: Bool
+    let isLit: Bool
 
     var body: some View {
-        wordText
-            .tracking(-0.2)
-            .fixedSize(horizontal: true, vertical: false)
-    }
-
-    private var wordText: Text {
         word.syllables.reduce(Text("")) { partial, syllable in
-            partial + syllableText(syllable)
+            partial + Text(syllable.text)
+                .foregroundStyle(isLit ? Color.white : Color.white.opacity(0.38))
         }
-    }
-
-    private func syllableText(_ syllable: LyricSyllable) -> Text {
-        if isActive && wordSyncEnabled {
-            let start = syllable.startTime
-            let floorEnd = start + 0.05
-            let end = Swift.max(syllable.endTime ?? floorEnd, floorEnd)
-            let progress = min(1, max(0, (time - start) / max(0.05, end - start)))
-            return Text(syllable.text)
-                .foregroundStyle(wordGradient(progress: progress, started: time >= start))
-        } else {
-            let color = isActive ? Color.white : Color.white.opacity(0.38)
-            return Text(syllable.text)
-                .foregroundStyle(color)
-        }
-    }
-
-    private func wordGradient(progress: Double, started: Bool) -> LinearGradient {
-        let lit = Color.white
-        let dim = Color.white.opacity(0.32)
-        if !started || progress >= 1 {
-            let c = started ? lit : dim
-            return LinearGradient(stops: [.init(color: c, location: 0), .init(color: c, location: 1)], startPoint: .leading, endPoint: .trailing)
-        }
-        return LinearGradient(
-            stops: [
-                .init(color: lit, location: 0),
-                .init(color: lit, location: progress),
-                .init(color: dim, location: min(1, progress + 0.03)),
-                .init(color: dim, location: 1)
-            ],
-            startPoint: .leading,
-            endPoint: .trailing
-        )
+        .tracking(-0.2)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -294,11 +254,14 @@ struct LyricsView: View {
     }
 
     private var syncedContent: some View {
-        SyncedLyricsView(
+        SyncedLyricsList(
             lines: syncedLines,
             clock: clock,
             offsetSeconds: Double(model.lyricsOffsetMs) / 1000.0,
-            wordSyncEnabled: model.prefs.wordSyncEnabled
+            wordSyncEnabled: model.prefs.wordSyncEnabled,
+            topSpacerHeight: 80,
+            bottomSpacerHeight: 140,
+            syncButtonBottomPadding: 12
         )
     }
 
@@ -749,27 +712,6 @@ final class LyricClock {
 
 // MARK: - Synced lyric timing helpers
 
-private func lyricEffectiveEndTime(for line: LyricLine, at index: Int, in lines: [LyricLine]) -> Double {
-    if let e = line.endTime, e.isFinite, e > line.startTime { return e }
-    if index + 1 < lines.count, lines[index + 1].startTime > line.startTime {
-        return lines[index + 1].startTime
-    }
-    return line.startTime + 6.0
-}
-
-/// Every line whose time window contains the current time stays active, so overlapping lines light up together.
-private func lyricActiveLineSet(in lines: [LyricLine], at t: Double) -> Set<Int> {
-    guard !lines.isEmpty else { return [] }
-    var active = Set<Int>()
-    for (i, line) in lines.enumerated() {
-        let end = lyricEffectiveEndTime(for: line, at: i, in: lines)
-        if t >= line.startTime - 0.02 && t <= end + 0.02 {
-            active.insert(i)
-        }
-    }
-    return active
-}
-
 private func lyricLineIndex(in lines: [LyricLine], at time: Double) -> Int {
     guard !lines.isEmpty else { return 0 }
     var low = 0
@@ -787,131 +729,216 @@ private func lyricLineIndex(in lines: [LyricLine], at time: Double) -> Int {
     return answer
 }
 
-// MARK: - Synced lyric list
+private func lyricActiveWordIndex(in line: LyricLine, at time: Double) -> Int? {
+    let words = line.wordGroups
+    guard !words.isEmpty else { return nil }
+    var active: Int?
+    for (index, word) in words.enumerated() {
+        if time >= word.startTime - 0.02 {
+            active = index
+        } else {
+            break
+        }
+    }
+    return active
+}
 
-/// Renders synced lines on the native display refresh rate. Each row is Equatable, so
-/// inactive lines only re-render when their active or past state changes.
-private struct SyncedLyricsView: View {
+// MARK: - Synced lyrics state
+
+/// Holds the active line index and the active word index of the active line.
+/// Both publish only when they change, so the list and its rows stay idle on
+/// playback ticks that do not change the current line or word.
+private final class SyncedLyricsState: ObservableObject {
+    @Published private(set) var activeLineIndex: Int = 0
+    @Published private(set) var activeWordIndex: Int?
+
+    func update(time: Double, lines: [LyricLine], wordSyncEnabled: Bool) {
+        guard !lines.isEmpty else {
+            if activeLineIndex != 0 { activeLineIndex = 0 }
+            if activeWordIndex != nil { activeWordIndex = nil }
+            return
+        }
+        let lineIndex = lyricLineIndex(in: lines, at: time)
+        if lineIndex != activeLineIndex {
+            activeLineIndex = lineIndex
+        }
+        let wordIndex = wordSyncEnabled ? lyricActiveWordIndex(in: lines[lineIndex], at: time) : nil
+        if wordIndex != activeWordIndex {
+            activeWordIndex = wordIndex
+        }
+    }
+}
+
+/// Small 18 Hz TimelineView driver. It reads the smooth lyric clock and updates
+/// the state only when the active line or active word changes. It does not hold
+/// the lyrics list, so time ticks never invalidate the lyrics ForEach.
+private struct SyncedLyricsTicker: View {
     let lines: [LyricLine]
     let clock: LyricClock
     let offsetSeconds: Double
     let wordSyncEnabled: Bool
+    let state: SyncedLyricsState
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1.0 / 18.0)) { timeline in
+            Color.clear
+                .onAppear { tick(at: timeline.date) }
+                .onChange(of: timeline.date) { _, date in
+                    tick(at: date)
+                }
+        }
+        .frame(width: 0, height: 0)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private func tick(at date: Date) {
+        let time = max(0, clock.time(at: date) + offsetSeconds)
+        state.update(time: time, lines: lines, wordSyncEnabled: wordSyncEnabled)
+    }
+}
+
+// MARK: - Synced lyric list
+
+/// Shared synced lyric list for Now Playing and the full Lyrics view. Only this
+/// view observes the active line state, and each Equatable row receives only the
+/// data it draws, so unchanged rows are skipped when a line or word changes.
+struct SyncedLyricsList: View {
+    let lines: [LyricLine]
+    let clock: LyricClock
+    let offsetSeconds: Double
+    let wordSyncEnabled: Bool
+    var topSpacerHeight: CGFloat = 24
+    var bottomSpacerHeight: CGFloat = 72
+    var syncButtonBottomPadding: CGFloat = 8
 
     @EnvironmentObject private var player: PlayerEngine
+    @StateObject private var state = SyncedLyricsState()
     @State private var userScrolledRecently = false
     @State private var lastUserScrollAt = Date.distantPast
 
+    private var activeLineIndex: Int { state.activeLineIndex }
+
     var body: some View {
-        TimelineView(.animation(minimumInterval: nil, paused: !player.isPlaying)) { timeline in
-            let t = lyricTime(at: timeline.date)
-            let active = lyricActiveLineSet(in: lines, at: t)
-            let currentIdx = lyricLineIndex(in: lines, at: t)
-            ScrollViewReader { proxy in
-                ZStack(alignment: .bottom) {
-                    ScrollView {
-                        LazyVStack(spacing: 22) {
-                            Color.clear.frame(height: 80)
-                            ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                                let isActive = active.contains(index)
-                                let end = lyricEffectiveEndTime(for: line, at: index, in: lines)
-                                LyricLineRow(
-                                    line: line,
-                                    isActive: isActive,
-                                    isPast: !isActive && t > end,
-                                    time: isActive && wordSyncEnabled && !(line.words ?? []).isEmpty ? t : 0,
-                                    wordSyncEnabled: wordSyncEnabled,
-                                    onTap: { handleTap(line: line, index: index, proxy: proxy) }
-                                )
-                                .equatable()
-                                .id(index)
+        ScrollViewReader { proxy in
+            ZStack(alignment: .bottom) {
+                ScrollView {
+                    LazyVStack(spacing: 22) {
+                        Color.clear.frame(height: topSpacerHeight)
+                        ForEach(lines.indices, id: \.self) { index in
+                            let line = lines[index]
+                            let isActive = index == activeLineIndex
+                            let hasWordData = !(line.words ?? []).isEmpty
+                            let rowWordIndex: Int?
+                            if isActive && hasWordData {
+                                rowWordIndex = wordSyncEnabled ? state.activeWordIndex : line.wordGroups.count - 1
+                            } else {
+                                rowWordIndex = nil
                             }
-                            Color.clear.frame(height: 140)
+                            SyncedLyricRow(
+                                lineIndex: index,
+                                line: line,
+                                activeLineIndex: activeLineIndex,
+                                activeWordIndex: rowWordIndex,
+                                offsetSeconds: offsetSeconds,
+                                onTap: { target in
+                                    handleTap(target: target, index: index, proxy: proxy)
+                                }
+                            )
+                            .equatable()
+                            .id(index)
                         }
-                        .padding(.horizontal, 24)
-                        .frame(maxWidth: 760)
-                        .frame(maxWidth: .infinity)
+                        Color.clear.frame(height: bottomSpacerHeight)
                     }
-                    .scrollIndicators(.hidden)
-                    .mask(
-                        LinearGradient(
-                            stops: [
-                                .init(color: .clear, location: 0.0),
-                                .init(color: .black, location: 0.16),
-                                .init(color: .black, location: 0.80),
-                                .init(color: .clear, location: 1.0)
-                            ],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
+                    .scrollTargetLayout()
+                    .padding(.horizontal, 24)
+                    .frame(maxWidth: 760)
+                    .frame(maxWidth: .infinity)
+                }
+                .scrollIndicators(.hidden)
+                .mask(
+                    LinearGradient(
+                        stops: [
+                            .init(color: .clear, location: 0.0),
+                            .init(color: .black, location: 0.16),
+                            .init(color: .black, location: 0.80),
+                            .init(color: .clear, location: 1.0)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
                     )
-                    .simultaneousGesture(
-                        DragGesture(minimumDistance: 6)
-                            .onChanged { _ in
-                                userScrolledRecently = true
-                                lastUserScrollAt = Date()
-                            }
-                            .onEnded { _ in
-                                let stamp = Date()
-                                lastUserScrollAt = stamp
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
-                                    if Date().timeIntervalSince(lastUserScrollAt) >= 3.0 && lastUserScrollAt == stamp {
-                                        userScrolledRecently = false
-                                    }
+                )
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 6)
+                        .onChanged { _ in
+                            userScrolledRecently = true
+                            lastUserScrollAt = Date()
+                        }
+                        .onEnded { _ in
+                            let stamp = Date()
+                            lastUserScrollAt = stamp
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                                if Date().timeIntervalSince(lastUserScrollAt) >= 3.0 && lastUserScrollAt == stamp {
+                                    userScrolledRecently = false
                                 }
                             }
-                    )
-                    .onChange(of: currentIdx) { _, newIndex in
-                        guard !userScrolledRecently else { return }
-                        withAnimation(.easeInOut(duration: 0.5)) {
-                            proxy.scrollTo(newIndex, anchor: .center)
                         }
-                    }
-                    .onAppear {
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            proxy.scrollTo(currentIdx, anchor: .center)
-                        }
-                    }
-
-                    if userScrolledRecently {
-                        Button {
-                            userScrolledRecently = false
-                            withAnimation(.easeInOut(duration: 0.45)) {
-                                proxy.scrollTo(currentIdx, anchor: .center)
-                            }
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "arrow.down.to.line")
-                                Text("Sync to playback")
-                            }
-                            .font(.system(size: 12.5, weight: .bold))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(Capsule().fill(Color.white))
-                            .shadow(color: Color.black.opacity(0.4), radius: 10, y: 4)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.bottom, 12)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                )
+                .onChange(of: activeLineIndex) { _, newIndex in
+                    guard !userScrolledRecently else { return }
+                    withAnimation(.easeOut(duration: 0.22)) {
+                        proxy.scrollTo(newIndex, anchor: .center)
                     }
                 }
-                .animation(.easeInOut(duration: 0.2), value: userScrolledRecently)
+                .onAppear {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        proxy.scrollTo(activeLineIndex, anchor: .center)
+                    }
+                }
+
+                SyncedLyricsTicker(
+                    lines: lines,
+                    clock: clock,
+                    offsetSeconds: offsetSeconds,
+                    wordSyncEnabled: wordSyncEnabled,
+                    state: state
+                )
+
+                if userScrolledRecently {
+                    Button {
+                        userScrolledRecently = false
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo(activeLineIndex, anchor: .center)
+                        }
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down.to.line")
+                            Text("Sync to playback")
+                        }
+                        .font(.system(size: 12.5, weight: .bold))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(Color.white))
+                        .shadow(color: Color.black.opacity(0.4), radius: 10, y: 4)
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.bottom, syncButtonBottomPadding)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
             }
+            .animation(.easeOut(duration: 0.22), value: activeLineIndex)
+            .animation(.easeInOut(duration: 0.2), value: userScrolledRecently)
         }
     }
 
-    private func lyricTime(at date: Date) -> Double {
-        max(0, clock.time(at: date) + offsetSeconds)
-    }
-
-    private func handleTap(line: LyricLine, index: Int, proxy: ScrollViewProxy) {
+    private func handleTap(target desired: Double, index: Int, proxy: ScrollViewProxy) {
         let generator = UIImpactFeedbackGenerator(style: .light)
         generator.prepare()
         generator.impactOccurred()
 
-        let desired = max(0, line.startTime - offsetSeconds)
         let upper = player.duration > 0 ? player.duration : desired
         let target = min(desired, upper)
         clock.reset(to: target)
@@ -922,42 +949,41 @@ private struct SyncedLyricsView: View {
 
         lastUserScrollAt = .distantPast
         userScrolledRecently = false
-        withAnimation(.easeInOut(duration: 0.35)) {
+        withAnimation(.easeOut(duration: 0.22)) {
             proxy.scrollTo(index, anchor: .center)
         }
     }
 }
 
-/// One lyric line. Equatable so inactive lines never re-render while the active line animates.
-private struct LyricLineRow: View, Equatable {
+/// One lyric line. Equatable so rows whose active state and active word did not
+/// change are not re-evaluated while the active line or its word changes.
+private struct SyncedLyricRow: View, Equatable {
+    let lineIndex: Int
     let line: LyricLine
-    let isActive: Bool
-    let isPast: Bool
-    let time: Double
-    let wordSyncEnabled: Bool
-    let onTap: () -> Void
+    let activeLineIndex: Int
+    let activeWordIndex: Int?
+    let offsetSeconds: Double
+    let onTap: (Double) -> Void
 
-    static func == (lhs: LyricLineRow, rhs: LyricLineRow) -> Bool {
+    static func == (lhs: SyncedLyricRow, rhs: SyncedLyricRow) -> Bool {
+        lhs.lineIndex == rhs.lineIndex &&
         lhs.line == rhs.line &&
-        lhs.isActive == rhs.isActive &&
-        lhs.isPast == rhs.isPast &&
-        lhs.time == rhs.time &&
-        lhs.wordSyncEnabled == rhs.wordSyncEnabled
+        lhs.activeLineIndex == rhs.activeLineIndex &&
+        lhs.activeWordIndex == rhs.activeWordIndex &&
+        lhs.offsetSeconds == rhs.offsetSeconds
     }
 
+    private var isActive: Bool { lineIndex == activeLineIndex }
     private var wordGroups: [LyricWord] { line.wordGroups }
 
     var body: some View {
         Group {
             if !wordGroups.isEmpty {
                 FlowLayout(spacing: 5) {
-                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
+                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { index, word in
                         LyricWordView(
                             word: word,
-                            isActive: isActive,
-                            isPast: isPast,
-                            time: time,
-                            wordSyncEnabled: wordSyncEnabled
+                            isLit: isActive && (activeWordIndex.map { index <= $0 } ?? false)
                         )
                     }
                 }
@@ -975,10 +1001,11 @@ private struct LyricLineRow: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(line.isBackground ? 0.72 : 1.0)
         .scaleEffect(isActive ? 1.04 : 0.96, anchor: .leading)
-        .blur(radius: isActive ? 0 : 0.6)
         .animation(.easeOut(duration: 0.22), value: isActive)
         .contentShape(Rectangle())
-        .onTapGesture { onTap() }
+        .onTapGesture {
+            onTap(max(0, line.startTime - offsetSeconds))
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(line.text.isEmpty ? " " : line.text)
     }

@@ -141,21 +141,26 @@ struct MiniPlayerPill: View {
                     model.openNowPlaying()
                 } label: {
                     HStack(spacing: 10) {
-                        MiniPlayerArtwork(artworkName: track.artworkName, size: 40)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(track.title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Text(track.artist)
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.62))
-                                .lineLimit(1)
+                        ZStack {
+                            MiniPlayerArtwork(artworkName: track.artworkName, size: 38)
+                            MiniPlayerProgressRing()
                         }
-                        Spacer(minLength: 4)
+                        .frame(width: 44, height: 44)
+                        VStack(alignment: .leading, spacing: 1) {
+                            MiniPlayerFadingText(
+                                text: track.title,
+                                font: .system(size: 14, weight: .semibold),
+                                color: .white
+                            )
+                            MiniPlayerFadingText(
+                                text: track.artist,
+                                font: .system(size: 12, weight: .medium),
+                                color: .white.opacity(0.62)
+                            )
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .padding(.leading, 6)
+                    .padding(.leading, 8)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
@@ -194,10 +199,10 @@ struct MiniPlayerPill: View {
     }
 }
 
-/// Square mini-player artwork that never stretches or compresses inside the pill.
+/// Circular mini-player artwork that never stretches or compresses inside the pill.
 struct MiniPlayerArtwork: View {
     let artworkName: String?
-    var size: CGFloat = 40
+    var size: CGFloat = 38
 
     private var image: UIImage? {
         LibraryStore.shared.artworkThumbnail(named: artworkName, maxPixelSize: 160)
@@ -226,9 +231,74 @@ struct MiniPlayerArtwork: View {
             }
         }
         .frame(width: size, height: size)
-        .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .clipShape(Circle())
         .fixedSize()
+    }
+}
+
+/// Circular playback progress ring drawn around the mini-player artwork.
+/// Only this small view observes time ticks, so the pill and tab bar stay still.
+private struct MiniPlayerProgressRing: View {
+    @EnvironmentObject private var player: PlayerEngine
+    @State private var progress: Double = 0
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .stroke(Color.white.opacity(0.2), lineWidth: 2.2)
+            Circle()
+                .trim(from: 0, to: progress)
+                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+        }
+        .frame(width: 44, height: 44)
+        .onAppear { updateProgress(player.currentTime) }
+        .onReceive(player.timePublisher) { newValue in
+            updateProgress(newValue)
+        }
+        .onChange(of: player.duration) { _, _ in
+            updateProgress(player.currentTime)
+        }
+        .onChange(of: player.currentTrackId) { _, _ in
+            updateProgress(player.currentTime)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func updateProgress(_ time: Double) {
+        let duration = player.duration
+        let next = duration > 0 ? max(0, min(1, time / duration)) : 0
+        if abs(next - progress) > 0.00005 {
+            progress = next
+        }
+    }
+}
+
+/// Single-line text that fades under a fixed trailing mask instead of using "...".
+private struct MiniPlayerFadingText: View {
+    let text: String
+    let font: Font
+    let color: Color
+
+    var body: some View {
+        Text(text)
+            .font(font)
+            .foregroundStyle(color)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .clipped()
+            .mask(alignment: .leading) {
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0.0),
+                        .init(color: .black, location: 0.82),
+                        .init(color: .clear, location: 1.0)
+                    ],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+            }
     }
 }
 
