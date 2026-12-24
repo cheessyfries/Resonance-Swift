@@ -16,6 +16,8 @@ struct NowPlayingView: View {
     @State private var singPreparationTask: Task<Void, Never>?
     @State private var isPreparingSing = false
     @State private var singMessage: String?
+    @State private var isSingSliderExpanded = false
+    @State private var singSliderCollapseTask: Task<Void, Never>?
     @State private var isShowingPlaybackSpeed = false
 
     private var track: Track? { model.currentTrack }
@@ -94,9 +96,48 @@ struct NowPlayingView: View {
             }
             singMessage = nil
         }
+        .onChange(of: player.isSingModeActive) { _, active in
+            if active {
+                expandSingSlider()
+            } else {
+                singSliderCollapseTask?.cancel()
+                singSliderCollapseTask = nil
+                isSingSliderExpanded = false
+            }
+        }
+        .onDisappear {
+            singSliderCollapseTask?.cancel()
+            singSliderCollapseTask = nil
+        }
     }
 
     // MARK: Sing mode
+
+    /// Expands the vertical vocal slider and starts the 1.5 second auto-minimize timer.
+    private func expandSingSlider() {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            isSingSliderExpanded = true
+        }
+        scheduleSingSliderCollapse()
+    }
+
+    /// Restarts the 1.5 second timer after any touch or drag on the vocal slider.
+    private func noteSingSliderInteraction() {
+        guard player.isSingModeActive, isSingSliderExpanded else { return }
+        scheduleSingSliderCollapse()
+    }
+
+    private func scheduleSingSliderCollapse() {
+        singSliderCollapseTask?.cancel()
+        singSliderCollapseTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                isSingSliderExpanded = false
+            }
+            singSliderCollapseTask = nil
+        }
+    }
 
     private func handleSingButtonTap() {
         singMessage = nil
@@ -615,10 +656,11 @@ struct NowPlayingView: View {
     }
 
     /// Floating vertical Liquid Glass Sing control on the lower-right edge of the
-    /// lyrics area. It expands into a vertical vocal slider when Sing mode is active.
+    /// lyrics area. It expands into a vertical vocal slider when Sing mode is active,
+    /// then auto-minimizes to a compact microphone pill after 1.5 seconds of no touch.
     private var singFloatingControl: some View {
         Group {
-            if player.isSingModeActive {
+            if player.isSingModeActive && isSingSliderExpanded {
                 VStack(spacing: 8) {
                     Button {
                         handleSingButtonTap()
@@ -637,10 +679,13 @@ struct NowPlayingView: View {
                         .monospacedDigit()
                         .foregroundStyle(.white.opacity(0.8))
 
-                    VerticalVocalSlider(value: Binding(
-                        get: { Double(player.vocalVolume) },
-                        set: { player.vocalVolume = Float($0) }
-                    ))
+                    VerticalVocalSlider(
+                        value: Binding(
+                            get: { Double(player.vocalVolume) },
+                            set: { player.vocalVolume = Float($0) }
+                        ),
+                        onInteraction: { noteSingSliderInteraction() }
+                    )
                     .frame(width: 34, height: 128)
                 }
                 .padding(.vertical, 10)
@@ -651,6 +696,24 @@ struct NowPlayingView: View {
                     RoundedRectangle(cornerRadius: 27, style: .continuous)
                         .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
                 )
+                .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
+            } else if player.isSingModeActive {
+                Button {
+                    expandSingSlider()
+                } label: {
+                    Image(systemName: "music.mic")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 54, height: 54)
+                        .background(GlassBackground(cornerRadius: 27))
+                        .overlay(
+                            Circle()
+                                .strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 1)
+                        )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show vocal slider")
+                .accessibilityHint("Expands the Sing vocal slider")
                 .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
             } else {
                 Button {
@@ -674,7 +737,8 @@ struct NowPlayingView: View {
                 .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .bottom)))
             }
         }
-        .animation(.spring(response: 0.36, dampingFraction: 0.84), value: player.isSingModeActive)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: player.isSingModeActive)
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: isSingSliderExpanded)
     }
 
     private var vocalPercent: Int {
@@ -706,12 +770,44 @@ struct NowPlayingView: View {
     }
 
     private var controlsSection: some View {
-        HStack(spacing: 26) {
+        HStack(spacing: 16) {
+            skipBackButton
             previousButton
             playPauseButton
             nextButton
+            skipForwardButton
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var skipBackButton: some View {
+        Button {
+            player.skipBy(-10)
+        } label: {
+            Image(systemName: "gobackward.10")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color.white.opacity(0.09)))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Back 10 seconds")
+    }
+
+    private var skipForwardButton: some View {
+        Button {
+            player.skipBy(10)
+        } label: {
+            Image(systemName: "goforward.10")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.85))
+                .frame(width: 38, height: 38)
+                .background(Circle().fill(Color.white.opacity(0.09)))
+                .overlay(Circle().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Forward 10 seconds")
     }
 
     private var shuffleButton: some View {
@@ -800,19 +896,19 @@ struct NowPlayingView: View {
         return model.isEQActive ? "\(model.activeEQPresetName), on" : "Flat, on"
     }
 
-    /// One bottom utility row: Lyrics (left), EQ, AirPlay (center), Speed and
-    /// Shuffle (right). Sing lives on the floating lyrics edge control instead.
+    /// One bottom utility row: Shuffle, EQ, AirPlay (center), Speed and
+    /// Lyrics (right). Sing lives on the floating lyrics edge control instead.
     private var bottomUtilityBar: some View {
         ZStack {
             HStack(spacing: 10) {
-                lyricsButton
+                shuffleButton
                 equalizerButton
                 Spacer(minLength: 0)
             }
             HStack(spacing: 10) {
                 Spacer(minLength: 0)
                 playbackSpeedButton
-                shuffleButton
+                lyricsButton
             }
             AirPlayButton()
                 .frame(width: 38, height: 38)
@@ -878,29 +974,35 @@ struct NowPlayingView: View {
 
 // MARK: - Sing controls
 
-/// Vertical glass vocal slider used inside the floating Sing capsule.
+/// Vertical, thumb-less glass vocal slider used inside the floating Sing capsule.
 private struct VerticalVocalSlider: View {
     @Binding var value: Double
+    var onInteraction: () -> Void = {}
     @State private var isDragging = false
 
     var body: some View {
         GeometryReader { geo in
             let inset: CGFloat = 8
             let trackHeight = max(1, geo.size.height - inset * 2)
+            let trackWidth: CGFloat = isDragging ? 12 : 8
             let centerX = geo.size.width / 2
             let centerY = geo.size.height / 2
             let ratio = CGFloat(max(0, min(1, value)))
             let bottomY = geo.size.height - inset
-            let topY = inset
-            let thumbY = bottomY - ratio * trackHeight
-            let fillHeight = max(0, bottomY - thumbY)
+            let fillHeight = ratio * trackHeight
 
             ZStack {
                 Capsule()
                     .fill(.ultraThinMaterial)
                     .overlay(Capsule().fill(Color.white.opacity(0.10)))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
-                    .frame(width: 6, height: trackHeight)
+                    .overlay(
+                        Capsule().strokeBorder(
+                            Color.white.opacity(isDragging ? 0.5 : 0.14),
+                            lineWidth: 1
+                        )
+                    )
+                    .frame(width: trackWidth, height: trackHeight)
+                    .shadow(color: Color.white.opacity(isDragging ? 0.35 : 0), radius: isDragging ? 8 : 0)
                     .position(x: centerX, y: centerY)
 
                 Capsule()
@@ -914,17 +1016,10 @@ private struct VerticalVocalSlider: View {
                             )
                         )
                     )
-                    .frame(width: 6, height: fillHeight)
-                    .position(x: centerX, y: (bottomY + thumbY) / 2)
-
-                Capsule()
-                    .fill(.ultraThinMaterial)
-                    .overlay(Capsule().fill(Color.white.opacity(0.42)))
-                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 1))
-                    .frame(width: 26, height: 10)
-                    .shadow(color: Color.black.opacity(0.3), radius: 3, y: 1)
-                    .scaleEffect(isDragging ? 1.12 : 1)
-                    .position(x: centerX, y: max(topY, min(bottomY, thumbY)))
+                    .frame(width: trackWidth, height: max(0, fillHeight))
+                    .shadow(color: Color.white.opacity(0.28), radius: 5)
+                    .opacity(fillHeight > 0.5 ? 1 : 0)
+                    .position(x: centerX, y: bottomY - fillHeight / 2)
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .contentShape(Rectangle())
@@ -935,12 +1030,14 @@ private struct VerticalVocalSlider: View {
                         let y = min(geo.size.height - inset, max(inset, drag.location.y))
                         let newRatio = 1 - ((y - inset) / trackHeight)
                         value = Double(max(0, min(1, newRatio)))
+                        onInteraction()
                     }
                     .onEnded { _ in
                         isDragging = false
+                        onInteraction()
                     }
             )
-            .animation(.easeOut(duration: 0.12), value: isDragging)
+            .animation(.spring(response: 0.25, dampingFraction: 0.82), value: isDragging)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Vocal level")
@@ -1344,22 +1441,25 @@ private struct PlaybackProgressSection: View {
     }
 
     private func scrubberTrack(width: CGFloat, height: CGFloat) -> some View {
-        let trackHeight: CGFloat = isScrubbing ? 10 : 6
+        let trackHeight: CGFloat = isScrubbing ? 12 : 7
         let progress = CGFloat(max(0, min(1, displayedTime / duration)))
         let fillWidth = width * progress
-        let thumbWidth: CGFloat = isScrubbing ? 28 : 14
-        let thumbHeight: CGFloat = isScrubbing ? 20 : 14
-        let thumbX = max(thumbWidth / 2, min(width - thumbWidth / 2, width * progress))
 
         return ZStack(alignment: .leading) {
-            // Unfilled translucent glass track.
+            // Continuous translucent glass track with a bright specular edge while dragging.
             Capsule()
                 .fill(.ultraThinMaterial)
                 .overlay(Capsule().fill(Color.white.opacity(0.07)))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
+                .overlay(
+                    Capsule().strokeBorder(
+                        Color.white.opacity(isScrubbing ? 0.5 : 0.14),
+                        lineWidth: 1
+                    )
+                )
                 .frame(width: width, height: trackHeight)
+                .shadow(color: Color.white.opacity(isScrubbing ? 0.35 : 0), radius: isScrubbing ? 10 : 0)
 
-            // Bright glass fill with a top specular highlight.
+            // Bright luminous glass fill with a top specular highlight. No knob.
             Capsule()
                 .fill(Color.white.opacity(0.92))
                 .overlay(
@@ -1372,17 +1472,8 @@ private struct PlaybackProgressSection: View {
                     )
                 )
                 .frame(width: max(trackHeight, fillWidth), height: trackHeight)
-                .shadow(color: Color.white.opacity(0.28), radius: 6, y: 0)
+                .shadow(color: Color.white.opacity(isScrubbing ? 0.45 : 0.28), radius: 6, y: 0)
                 .opacity(fillWidth > 0.5 ? 1 : 0)
-
-            // Glass pill handle that widens while dragging.
-            Capsule()
-                .fill(.ultraThinMaterial)
-                .overlay(Capsule().fill(Color.white.opacity(0.42)))
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.7), lineWidth: 1))
-                .frame(width: thumbWidth, height: thumbHeight)
-                .shadow(color: Color.black.opacity(0.3), radius: 4, y: 2)
-                .position(x: thumbX, y: height / 2)
         }
         .frame(width: width, height: height)
         .contentShape(Rectangle())

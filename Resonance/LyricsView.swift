@@ -73,6 +73,7 @@ struct LyricWordView: View {
 
     var body: some View {
         wordText
+            .tracking(-0.2)
             .fixedSize(horizontal: true, vertical: false)
     }
 
@@ -303,13 +304,15 @@ struct LyricsView: View {
 
     private func plainContent(_ text: String) -> some View {
         ScrollView {
-            VStack(spacing: 18) {
+            VStack(spacing: 22) {
                 Color.clear.frame(height: 50)
                 ForEach(Array(splitPlainLines(text).enumerated()), id: \.offset) { _, line in
                     Text(line)
-                        .font(.system(size: 25, weight: .bold))
+                        .font(.system(size: 25, weight: .semibold, design: .default))
+                        .tracking(-0.2)
                         .foregroundStyle(.white.opacity(0.86))
                         .multilineTextAlignment(.center)
+                        .lineSpacing(3)
                         .frame(maxWidth: .infinity)
                 }
                 Color.clear.frame(height: 80)
@@ -806,7 +809,7 @@ private struct SyncedLyricsView: View {
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottom) {
                     ScrollView {
-                        LazyVStack(spacing: 18) {
+                        LazyVStack(spacing: 22) {
                             Color.clear.frame(height: 80)
                             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                                 let isActive = active.contains(index)
@@ -958,14 +961,15 @@ private struct LyricLineRow: View, Equatable {
                         )
                     }
                 }
-                .font(Font.system(size: 26, weight: .bold, design: .default))
-                .lineSpacing(1)
+                .font(Font.system(size: 25, weight: .semibold, design: .default))
+                .lineSpacing(3)
             } else {
                 Text(line.text.isEmpty ? " " : line.text)
-                    .font(Font.system(size: 26, weight: .bold, design: .default))
+                    .font(Font.system(size: 25, weight: .semibold, design: .default))
+                    .tracking(-0.2)
                     .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.38))
                     .multilineTextAlignment(.leading)
-                    .lineSpacing(1)
+                    .lineSpacing(3)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

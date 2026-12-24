@@ -36,16 +36,6 @@ struct TrackOptionsSheet: View {
                     }
                     .padding(.bottom, 4)
 
-                    optionRow(icon: "gobackward.10", title: "Back 10 Seconds", tint: .white) {
-                        player.skipBy(-10)
-                        dismiss()
-                    }
-
-                    optionRow(icon: "goforward.10", title: "Forward 10 Seconds", tint: .white) {
-                        player.skipBy(10)
-                        dismiss()
-                    }
-
                     optionRow(icon: "play.fill", title: "Play Now", tint: .white) {
                         let queue = target.queueIds ?? [track.id]
                         model.playbackOriginAlbum = target.originAlbum
