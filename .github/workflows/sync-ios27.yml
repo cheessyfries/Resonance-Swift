@@ -1,0 +1,31 @@
+name: Sync iOS 27 changes
+on:
+  push:
+    paths:
+      - .github/workflows/sync-ios27.yml
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Apply tarball
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://tmpfiles.org/dl/1798141281.b87a001a8a9bec17/wsAMPqMVJSa0/resonance-ios27.tgz" -o /tmp/resonance-ios27.tgz
+          echo "fcc1916667fc9bb43e35399b110422758c7dbb6c022170ef53f4cd40c750cb5b  /tmp/resonance-ios27.tgz" | sha256sum -c -
+          tar -xzf /tmp/resonance-ios27.tgz -C .
+          git add project.yml .github/workflows/build.yml Resonance/NowPlayingView.swift Resonance/LibraryView.swift Resonance/SettingsView.swift
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm -f .github/workflows/sync-ios27.yml
+          git rm -f .github/workflows/probe-xcode.yml
+          git commit -m "Target iOS 27 and add Liquid Glass Sing and scrubber controls"
+          git push origin HEAD:main
