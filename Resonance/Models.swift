@@ -140,6 +140,65 @@ extension LyricLine {
     }
 }
 
+// MARK: - Concurrent lyric activity
+
+extension LyricSyllable {
+    /// End time used by karaoke fill and active checks. The 50 ms floor matches
+    /// the fill animation, so a syllable without an end time still lights briefly.
+    var effectiveEndTime: Double {
+        let floorEnd = startTime + 0.05
+        return Swift.max(endTime ?? floorEnd, floorEnd)
+    }
+
+    func isActive(at time: Double) -> Bool {
+        time >= startTime && time <= effectiveEndTime
+    }
+}
+
+extension LyricWord {
+    func isActive(at time: Double) -> Bool {
+        syllables.contains { $0.isActive(at: time) }
+    }
+}
+
+extension LyricLine {
+    /// Latest end time across timed syllables, using the same floor as the fill.
+    var timedWordsEnd: Double? {
+        guard let words, !words.isEmpty else { return nil }
+        return words.map(\.effectiveEndTime).max()
+    }
+
+    /// Latest explicit syllable end time, if any syllable has one.
+    var latestWordEnd: Double? {
+        guard let words, !words.isEmpty else { return nil }
+        return words.compactMap(\.endTime).max()
+    }
+
+    /// True while the line is inside its own range or any word/syllable inside it
+    /// is active. A word-timed line leaves the active state when its last word ends,
+    /// even when the next line has already started.
+    func isActive(at time: Double) -> Bool {
+        if let words, !words.isEmpty {
+            if words.contains(where: { $0.isActive(at: time) }) { return true }
+            guard time >= startTime, let end = timedWordsEnd else { return false }
+            return time <= end
+        }
+        guard time >= startTime else { return false }
+        guard let end = endTime, end.isFinite else { return true }
+        return time <= Swift.max(end, startTime)
+    }
+
+    /// Auto-scroll check: the line's own start and end range contains the time.
+    func isScrollActive(at time: Double) -> Bool {
+        guard time >= startTime else { return false }
+        if let end = endTime, end.isFinite {
+            return time <= Swift.max(end, startTime)
+        }
+        if let end = timedWordsEnd { return time <= end }
+        return true
+    }
+}
+
 extension Array where Element == LyricSyllable {
     /// Groups consecutive syllables into words using `endsWord`.
     var lyricWords: [LyricWord] {

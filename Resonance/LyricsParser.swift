@@ -178,13 +178,37 @@ enum LyricsParser {
             }
         }
 
-        parsed.sort { $0.startTime < $1.startTime }
-        for i in 0..<parsed.count {
-            if i + 1 < parsed.count, parsed[i + 1].startTime > parsed[i].startTime {
-                parsed[i].endTime = parsed[i + 1].startTime
+        // Stable sort keeps lines with equal timestamps in document order.
+        // Duplicate and overlapping lines stay as separate entries.
+        let ordered = parsed.enumerated().sorted { lhs, rhs in
+            if lhs.element.startTime != rhs.element.startTime {
+                return lhs.element.startTime < rhs.element.startTime
+            }
+            return lhs.offset < rhs.offset
+        }.map(\.element)
+
+        var result = ordered
+        for i in 0..<result.count {
+            // A line ends at the next line start. Equal-timestamp duplicates share
+            // the same end, taken from the next strictly later start.
+            var nextStart: Double?
+            var j = i + 1
+            while j < result.count {
+                if result[j].startTime > result[i].startTime {
+                    nextStart = result[j].startTime
+                    break
+                }
+                j += 1
+            }
+            // Never cut a line before its own latest word end.
+            let latestWordEnd = result[i].latestWordEnd
+            if let nextStart {
+                result[i].endTime = Swift.max(nextStart, latestWordEnd ?? nextStart)
+            } else {
+                result[i].endTime = latestWordEnd
             }
         }
-        return parsed
+        return result
     }
 
     // MARK: Timestamps

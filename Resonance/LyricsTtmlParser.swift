@@ -2,6 +2,14 @@ import Foundation
 
 // MARK: - Native TTML parsing (XMLParser + regex fallback)
 
+/// One parsed TTML line with the metadata needed for stable ordering:
+/// start time first, then document order, then append order.
+private struct TTMLOrderedLine {
+    let line: LyricLine
+    let docOrder: Int
+    let seq: Int
+}
+
 extension LyricsParser {
 
     private static let nonLyricRoles: Set<String> = ["x-translation", "x-roman", "translation", "romanization"]
@@ -9,6 +17,17 @@ extension LyricsParser {
     private static func isNonLyricRole(_ node: TTMLNode) -> Bool {
         let role = (node.attr("role") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return nonLyricRoles.contains(role)
+    }
+
+    private static func isBackgroundRole(_ node: TTMLNode) -> Bool {
+        let role = (node.attr("role") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return role == "x-bg" || role == "bg"
+    }
+
+    /// True for a background vocal span nested inside a paragraph. These spans
+    /// become their own timed lines and are never merged into the main line.
+    private static func isBackgroundSpan(_ node: TTMLNode) -> Bool {
+        node.name == "span" && isBackgroundRole(node)
     }
 
     /// Exact trailing-space rule for raw <span> text:
@@ -55,7 +74,7 @@ extension LyricsParser {
         text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    private static func collectText(_ children: [TTMLChild]) -> String {
+    private static func collectText(_ children: [TTMLChild], includeBackground: Bool = false) -> String {
         var out = ""
         for child in children {
             switch child {
@@ -63,18 +82,19 @@ extension LyricsParser {
                 out += t
             case .node(let n):
                 if isNonLyricRole(n) { continue }
+                if !includeBackground && isBackgroundSpan(n) { continue }
                 if n.name == "br" {
                     out += " "
                 } else {
-                    out += collectText(n.children)
+                    out += collectText(n.children, includeBackground: includeBackground)
                 }
             }
         }
         return out
     }
 
-    private static func collectText(_ node: TTMLNode) -> String {
-        collectText(node.children)
+    private static func collectText(_ node: TTMLNode, includeBackground: Bool = false) -> String {
+        collectText(node.children, includeBackground: includeBackground)
     }
 
     private static func extractText(_ children: [TTMLChild]) -> String {
@@ -83,6 +103,10 @@ extension LyricsParser {
 
     private static func extractText(_ node: TTMLNode) -> String {
         collapseWhitespace(collectText(node.children))
+    }
+
+    private static func hasAnyText(_ children: [TTMLChild]) -> Bool {
+        !collapseWhitespace(collectText(children, includeBackground: true)).isEmpty
     }
 
     private static func allNodes(_ root: TTMLNode) -> [TTMLNode] {
@@ -115,10 +139,28 @@ extension LyricsParser {
         for child in children {
             guard case .node(let n) = child else { continue }
             if isNonLyricRole(n) { continue }
+            if isBackgroundSpan(n) { continue }
             if n.name == "span" && n.attr("begin") != nil { return true }
             if hasTimedSpan(in: n.children) { return true }
         }
         return false
+    }
+
+    /// All background vocal spans inside a paragraph in document order.
+    private static func backgroundSpans(in children: [TTMLChild]) -> [TTMLNode] {
+        var result: [TTMLNode] = []
+        func walk(_ children: [TTMLChild]) {
+            for child in children {
+                guard case .node(let n) = child else { continue }
+                if isNonLyricRole(n) { continue }
+                if isBackgroundSpan(n) {
+                    result.append(n)
+                }
+                walk(n.children)
+            }
+        }
+        walk(children)
+        return result
     }
 
     private static func preparedXML(_ ttmlText: String) -> String {
@@ -204,14 +246,19 @@ extension LyricsParser {
             (!sawRawDecimal && maxRawInteger > 1000 &&
                 (audioDurationSec == nil || (audioDurationSec ?? 0) <= 0 || (audioDurationSec ?? 0) < 1000 || maxRawInteger > (audioDurationSec ?? 0) * 1.25))
 
-        var syncedLyrics: [LyricLine] = []
+        var orderedLines: [TTMLOrderedLine] = []
+        var lineSeq = 0
+        let nodePositions: [ObjectIdentifier: Int] = Dictionary(
+            uniqueKeysWithValues: nodes.enumerated().map { (ObjectIdentifier($1), $0) }
+        )
         var plainLines: [String] = []
         var prevDiv: TTMLNode?
         var seqCursorSec = 0.0
 
         for p in paragraphs {
-            let paragraphLines = splitParagraphLines(p.children).filter { !extractText($0).isEmpty }
+            let paragraphLines = splitParagraphLines(p.children).filter { hasAnyText($0) }
             if paragraphLines.isEmpty { continue }
+            let pDocOrder = nodePositions[ObjectIdentifier(p)] ?? 0
 
             var pBeginSec = parseTtmlTimestamp(p.attr("begin"), tickRate: tickRate, frameRate: frameRate, treatRawNumericAsMs: treatRawNumericAsMs, audioDurationSec: audioDurationSec)
             let pDurSec = parseTtmlTimestamp(p.attr("dur"), tickRate: tickRate, frameRate: frameRate, treatRawNumericAsMs: treatRawNumericAsMs, audioDurationSec: audioDurationSec)
@@ -261,34 +308,86 @@ extension LyricsParser {
                 } else {
                     text = words.joinedLyricText.trimmingCharacters(in: .whitespacesAndNewlines)
                 }
-                if text.isEmpty { continue }
-                plainLines.append(text)
 
-                let lineStartSec: Double?
-                if paragraphLines.count > 1, let firstWordStart = words.first?.startTime {
-                    lineStartSec = firstWordStart
-                } else {
-                    lineStartSec = pBeginSec ?? words.first?.startTime
+                if !text.isEmpty {
+                    plainLines.append(text)
+                    let lineStartSec: Double?
+                    if paragraphLines.count > 1, let firstWordStart = words.first?.startTime {
+                        lineStartSec = firstWordStart
+                    } else {
+                        lineStartSec = pBeginSec ?? words.first?.startTime
+                    }
+                    let resolvedEndSec: Double? = {
+                        if let e = pEndSec, e.isFinite { return e }
+                        return words.last?.endTime
+                    }()
+
+                    if let start = lineStartSec, start.isFinite {
+                        orderedLines.append(TTMLOrderedLine(
+                            line: LyricLine(
+                                text: text,
+                                startTime: start,
+                                endTime: resolvedEndSec,
+                                words: words.isEmpty ? nil : words,
+                                stanzaBreakBefore: stanzaBreakBefore && lineIndex == 0,
+                                isBackground: isBackground
+                            ),
+                            docOrder: pDocOrder,
+                            seq: lineSeq
+                        ))
+                        lineSeq += 1
+                    }
                 }
-                let resolvedEndSec: Double? = {
-                    if let e = pEndSec, e.isFinite { return e }
-                    return words.last?.endTime
-                }()
 
-                if let start = lineStartSec, start.isFinite {
-                    syncedLyrics.append(LyricLine(
-                        text: text,
-                        startTime: start,
-                        endTime: resolvedEndSec,
-                        words: words.isEmpty ? nil : words,
-                        stanzaBreakBefore: stanzaBreakBefore && lineIndex == 0,
-                        isBackground: isBackground
-                    ))
+                // Nested <span ttm:role="x-bg"> lines keep their own real begin and
+                // end times. The main line above keeps its own text and full range.
+                for bg in backgroundSpans(in: lineChildren) {
+                    let bgBegin = parseTtmlTimestamp(bg.attr("begin"), tickRate: tickRate, frameRate: frameRate, treatRawNumericAsMs: treatRawNumericAsMs, audioDurationSec: audioDurationSec)
+                    let bgDur = parseTtmlTimestamp(bg.attr("dur"), tickRate: tickRate, frameRate: frameRate, treatRawNumericAsMs: treatRawNumericAsMs, audioDurationSec: audioDurationSec)
+                    var bgEnd: Double? = parseTtmlTimestamp(bg.attr("end"), tickRate: tickRate, frameRate: frameRate, treatRawNumericAsMs: treatRawNumericAsMs, audioDurationSec: audioDurationSec)
+                    if bgEnd == nil, let b = bgBegin ?? pBeginSec, let d = bgDur { bgEnd = b + d }
+                    let bgInheritedBegin = bgBegin ?? pBeginSec
+                    let bgInheritedEnd = bgEnd ?? pEndSec
+                    let bgWords: [LyricSyllable] = hasTimedSpan(in: bg.children)
+                        ? extractTtmlWords(
+                            children: bg.children,
+                            tickRate: tickRate,
+                            frameRate: frameRate,
+                            inheritedBeginSec: bgInheritedBegin,
+                            inheritedEndSec: bgInheritedEnd,
+                            treatRawNumericAsMs: treatRawNumericAsMs,
+                            audioDurationSec: audioDurationSec
+                        )
+                        : []
+                    let bgText: String
+                    if bgWords.isEmpty {
+                        bgText = extractText(bg)
+                    } else {
+                        bgText = bgWords.joinedLyricText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    let bgStart = bgBegin ?? bgWords.first?.startTime ?? bgInheritedBegin
+                    let bgFinalEnd = bgEnd ?? bgWords.last?.endTime ?? pEndSec
+                    if let start = bgStart, start.isFinite, !bgText.isEmpty {
+                        plainLines.append(bgText)
+                        orderedLines.append(TTMLOrderedLine(
+                            line: LyricLine(
+                                text: bgText,
+                                startTime: start,
+                                endTime: bgFinalEnd,
+                                words: bgWords.isEmpty ? nil : bgWords,
+                                stanzaBreakBefore: false,
+                                isBackground: true
+                            ),
+                            docOrder: nodePositions[ObjectIdentifier(bg)] ?? pDocOrder,
+                            seq: lineSeq
+                        ))
+                        lineSeq += 1
+                    }
                 }
             }
         }
 
-        if syncedLyrics.isEmpty && paragraphs.isEmpty {
+        if orderedLines.isEmpty && paragraphs.isEmpty {
             for sp in allSpans {
                 let sBegin = parseTtmlTimestamp(sp.attr("begin"), tickRate: tickRate, frameRate: frameRate, treatRawNumericAsMs: treatRawNumericAsMs, audioDurationSec: audioDurationSec)
                 let sDur = parseTtmlTimestamp(sp.attr("dur"), tickRate: tickRate, frameRate: frameRate, treatRawNumericAsMs: treatRawNumericAsMs, audioDurationSec: audioDurationSec)
@@ -297,24 +396,57 @@ extension LyricsParser {
                 let text = extractText(sp)
                 if !text.isEmpty { plainLines.append(text) }
                 if let begin = sBegin, begin.isFinite, !text.isEmpty {
-                    syncedLyrics.append(LyricLine(text: text, startTime: begin, endTime: sEnd, words: nil))
+                    orderedLines.append(TTMLOrderedLine(
+                        line: LyricLine(text: text, startTime: begin, endTime: sEnd, words: nil, isBackground: isBackgroundRole(sp)),
+                        docOrder: nodePositions[ObjectIdentifier(sp)] ?? 0,
+                        seq: lineSeq
+                    ))
+                    lineSeq += 1
                 }
             }
         }
 
-        if syncedLyrics.isEmpty {
+        if orderedLines.isEmpty {
             let res = parseTtmlRegexFallback(ttmlText, tickRate: tickRate, frameRate: frameRate, treatRawNumericAsMs: treatRawNumericAsMs, audioDurationSec: audioDurationSec)
             if !res.syncedLyrics.isEmpty {
-                syncedLyrics.append(contentsOf: res.syncedLyrics)
+                for (index, line) in res.syncedLyrics.enumerated() {
+                    orderedLines.append(TTMLOrderedLine(line: line, docOrder: index, seq: lineSeq))
+                    lineSeq += 1
+                }
                 if plainLines.isEmpty { plainLines.append(contentsOf: res.plainLines) }
             }
         }
 
-        syncedLyrics.sort { $0.startTime < $1.startTime }
+        // Order by start time. Lines that start together stay in document order.
+        var syncedLyrics = orderedLines.sorted { lhs, rhs in
+            if lhs.line.startTime != rhs.line.startTime {
+                return lhs.line.startTime < rhs.line.startTime
+            }
+            if lhs.docOrder != rhs.docOrder { return lhs.docOrder < rhs.docOrder }
+            return lhs.seq < rhs.seq
+        }.map(\.line)
+
         for i in 0..<syncedLyrics.count {
-            if let e = syncedLyrics[i].endTime, e.isFinite, e > syncedLyrics[i].startTime { continue }
-            if i + 1 < syncedLyrics.count, syncedLyrics[i + 1].startTime > syncedLyrics[i].startTime {
-                syncedLyrics[i].endTime = syncedLyrics[i + 1].startTime
+            let line = syncedLyrics[i]
+            // Keep explicit end times as written, even when the next line starts earlier.
+            if let e = line.endTime, e.isFinite, e > line.startTime { continue }
+            // Missing or invalid end: use the next strictly later start, but never
+            // cut the line before its own latest word end.
+            var nextStart: Double?
+            var j = i + 1
+            while j < syncedLyrics.count {
+                if syncedLyrics[j].startTime > line.startTime {
+                    nextStart = syncedLyrics[j].startTime
+                    break
+                }
+                j += 1
+            }
+            var fallbackEnd = nextStart
+            if let latestWordEnd = line.latestWordEnd {
+                fallbackEnd = Swift.max(fallbackEnd ?? latestWordEnd, latestWordEnd)
+            }
+            if let fallbackEnd, fallbackEnd > line.startTime {
+                syncedLyrics[i].endTime = fallbackEnd
             }
         }
 
@@ -360,6 +492,7 @@ extension LyricsParser {
                     appendOutsideText(rawText, startTime: curBegin, endTime: curEnd)
                 case .node(let el):
                     if isNonLyricRole(el) { continue }
+                    if isBackgroundSpan(el) { continue }
                     if el.name == "br" {
                         closeLastWord()
                         continue
@@ -455,6 +588,27 @@ extension LyricsParser {
             return parts
         }
 
+        // Keep nested background vocal spans as their own timed lines.
+        let bgSpanRegex = #"<((?:[\w-]+:)?span)\b([^>]*)>([\s\S]*?)<\/\1>"#
+        if let re = try? NSRegularExpression(pattern: bgSpanRegex, options: [.caseInsensitive]) {
+            let ns = ttmlText as NSString
+            for m in re.matches(in: ttmlText, options: [], range: NSRange(location: 0, length: ns.length)) {
+                let spAttrs = ns.substring(with: m.range(at: 2))
+                let spRole = (parseAttrValue(spAttrs, "role") ?? "").lowercased()
+                guard spRole == "x-bg" || spRole == "bg" else { continue }
+                let innerRaw = decodeBasicXmlEntities(regexReplace(#"<[^>]+>"#, in: ns.substring(with: m.range(at: 3)), with: "", options: []))
+                let text = collapseWhitespace(innerRaw)
+                guard !text.isEmpty else { continue }
+                let begin = ts(parseAttrValue(spAttrs, "begin"))
+                let dur = ts(parseAttrValue(spAttrs, "dur"))
+                var end: Double? = ts(parseAttrValue(spAttrs, "end"))
+                if end == nil, let b = begin, let d = dur { end = b + d }
+                guard let start = begin, start.isFinite else { continue }
+                plainLines.append(text)
+                syncedLyrics.append(LyricLine(text: text, startTime: start, endTime: end, words: nil, isBackground: true))
+            }
+        }
+
         for match in regexGroups(pRegex, in: ttmlText, options: [.caseInsensitive]) {
             let attrs = match[2]
             let inner = match[3]
@@ -478,7 +632,7 @@ extension LyricsParser {
                         let fullRange = m.range
                         let spAttrs = ns.substring(with: m.range(at: 2))
                         let spRole = (parseAttrValue(spAttrs, "role") ?? "").lowercased()
-                        if nonLyricRoles.contains(spRole) {
+                        if nonLyricRoles.contains(spRole) || spRole == "x-bg" || spRole == "bg" {
                             previousSpanEnd = fullRange.location + fullRange.length
                             continue
                         }
@@ -514,7 +668,7 @@ extension LyricsParser {
                     syllables[last].endsWord = true
                 }
 
-                var stripped = regexReplace(#"<(?:[\w-]+:)?span\b[^>]*\b(?:[\w-]+:)?role\s*=\s*(?:"(?:x-translation|x-roman|translation|romanization)"|'(?:x-translation|x-roman|translation|romanization)')[^>]*>[\s\S]*?<\/(?:[\w-]+:)?span>"#, in: segment, with: "", options: [.caseInsensitive])
+                var stripped = regexReplace(#"<(?:[\w-]+:)?span\b[^>]*\b(?:[\w-]+:)?role\s*=\s*(?:"(?:x-translation|x-roman|translation|romanization|x-bg|bg)"|'(?:x-translation|x-roman|translation|romanization|x-bg|bg)')[^>]*>[\s\S]*?<\/(?:[\w-]+:)?span>"#, in: segment, with: "", options: [.caseInsensitive])
                 stripped = regexReplace(brRegex, in: stripped, with: " ", options: [.caseInsensitive])
                 stripped = regexReplace(#"<[^>]+>"#, in: stripped, with: "", options: [])
                 let fallbackText = collapseWhitespace(decodeBasicXmlEntities(stripped))
