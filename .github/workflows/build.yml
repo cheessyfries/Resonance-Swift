@@ -9,6 +9,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Show Xcode and SDK versions
+        run: |
+          sw_vers
+          echo "xcode-select: $(xcode-select -p)"
+          xcodebuild -version
+          xcodebuild -showsdks
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

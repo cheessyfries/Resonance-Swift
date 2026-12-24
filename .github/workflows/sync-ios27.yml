@@ -19,13 +19,12 @@ jobs:
       - name: Apply tarball
         run: |
           set -euo pipefail
-          curl -fsSL "https://tmpfiles.org/dl/1798141281.b87a001a8a9bec17/wsAMPqMVJSa0/resonance-ios27.tgz" -o /tmp/resonance-ios27.tgz
-          echo "fcc1916667fc9bb43e35399b110422758c7dbb6c022170ef53f4cd40c750cb5b  /tmp/resonance-ios27.tgz" | sha256sum -c -
-          tar -xzf /tmp/resonance-ios27.tgz -C .
-          git add project.yml .github/workflows/build.yml Resonance/NowPlayingView.swift Resonance/LibraryView.swift Resonance/SettingsView.swift
+          curl -fsSL "https://tmpfiles.org/dl/1798141359.1e474fae5809678e/wCAgPZMKbpN4/resonance-ios27-code.tgz" -o /tmp/resonance-ios27-code.tgz
+          echo "5ce27477941944e3f784c9189f3ebf8e436ddffad587b5d3eced09d76c3bdf8c  /tmp/resonance-ios27-code.tgz" | sha256sum -c -
+          tar -xzf /tmp/resonance-ios27-code.tgz -C .
+          git add project.yml Resonance/NowPlayingView.swift Resonance/LibraryView.swift Resonance/SettingsView.swift
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git rm -f .github/workflows/sync-ios27.yml
-          git rm -f .github/workflows/probe-xcode.yml
           git commit -m "Target iOS 27 and add Liquid Glass Sing and scrubber controls"
           git push origin HEAD:main
