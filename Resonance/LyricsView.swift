@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import Combine
 
-// MARK: - Centered wrapping layout for word-by-word lyrics
+// MARK: - Left-aligned wrapping layout for word-by-word lyrics
 
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
@@ -48,7 +48,7 @@ struct FlowLayout: Layout {
         let (rows, sizes) = buildRows(subviews: subviews, maxWidth: bounds.width)
         var y = bounds.minY
         for row in rows {
-            var x = bounds.minX + (bounds.width - row.width) / 2
+            var x = bounds.minX
             for i in row.indices {
                 let s = sizes[i]
                 subviews[i].place(at: CGPoint(x: x, y: y + (row.height - s.height) / 2), proposal: ProposedViewSize(s))
@@ -91,7 +91,7 @@ struct LyricWordView: View {
             return Text(syllable.text)
                 .foregroundStyle(wordGradient(progress: progress, started: time >= start))
         } else {
-            let color = isActive ? Color.white : (isPast ? Color.white.opacity(0.56) : Color.white.opacity(0.30))
+            let color = isActive ? Color.white : Color.white.opacity(0.45)
             return Text(syllable.text)
                 .foregroundStyle(color)
         }
@@ -799,7 +799,7 @@ private struct SyncedLyricsView: View {
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottom) {
                     ScrollView {
-                        LazyVStack(spacing: 24) {
+                        LazyVStack(spacing: 20) {
                             Color.clear.frame(height: 80)
                             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                                 let isActive = active.contains(index)
@@ -939,17 +939,19 @@ private struct LyricLineRow: View, Equatable {
                         )
                     }
                 }
-                .font(Font.system(size: 27, weight: .bold))
+                .font(Font.system(size: 26, weight: .bold, design: .default))
+                .lineSpacing(2)
             } else {
                 Text(line.text.isEmpty ? " " : line.text)
-                    .font(Font.system(size: 27, weight: .bold))
-                    .foregroundStyle(isActive ? Color.white : (isPast ? Color.white.opacity(0.56) : Color.white.opacity(0.30)))
-                    .multilineTextAlignment(.center)
+                    .font(Font.system(size: 26, weight: .bold, design: .default))
+                    .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.45))
+                    .multilineTextAlignment(.leading)
+                    .lineSpacing(2)
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(line.isBackground ? 0.72 : 1.0)
-        .scaleEffect(isActive ? 1.04 : 0.96, anchor: .center)
+        .scaleEffect(isActive ? 1.04 : 0.96, anchor: .leading)
         .animation(.easeOut(duration: 0.22), value: isActive)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }

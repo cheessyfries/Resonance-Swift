@@ -138,6 +138,19 @@ final class AppModel: ObservableObject {
         player.play(trackId: track.id, queueIds: queueIds, autoplay: true)
     }
 
+    /// Turns shuffle on, starts a random track from the list first, and uses the
+    /// existing shuffled queue path for the rest of the list. Does not open Now Playing.
+    func shufflePlay(_ list: [Track], originAlbum: AlbumGroup? = nil) {
+        guard !list.isEmpty else { return }
+        let ids = list.map { $0.id }
+        player.shuffle = true
+        prefs.shuffle = true
+        savePrefs()
+        playbackOriginAlbum = originAlbum
+        let firstId = ids.randomElement() ?? ids[0]
+        player.play(trackId: firstId, queueIds: ids, autoplay: true)
+    }
+
     /// Navigates to the track's album detail in the Library tab.
     /// Closes Now Playing and any options sheet first so the album sheet can present.
     func goToAlbum(trackId: String) {

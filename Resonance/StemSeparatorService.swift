@@ -7,7 +7,7 @@ import CryptoKit
 /// Chunked on-device HTDemucs stem separation.
 /// Runs one Core ML segment at a time with 25% overlap and a linear triangle
 /// crossfade window, writes uncompressed Linear PCM Float32 vocals.caf and
-/// instrumental.caf to Caches/Stems/<trackHash>/ with -6 dB headroom, and
+/// instrumental.caf to Caches/Stems_v3/<trackHash>/ with -6 dB headroom, and
 /// reports progress on the main actor. One shared instance is used by the
 /// player and Now Playing.
 final class StemSeparatorService: ObservableObject {
@@ -30,22 +30,28 @@ final class StemSeparatorService: ObservableObject {
     private var currentTask: Task<StemPaths, Error>?
 
     private init() {
-        Self.purgeLegacyCompressedStems()
+        Self.purgeLegacyStems()
     }
 
     // MARK: Cache paths
 
     static var stemsRoot: URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return caches.appendingPathComponent("Stems", isDirectory: true)
+        return caches.appendingPathComponent("Stems_v3", isDirectory: true)
     }
 
-    /// Startup cleanup: remove every leftover .m4a stem in Caches/Stems and
-    /// all subfolders. .caf stems stay and go through isValidStemFile first.
-    private static func purgeLegacyCompressedStems() {
+    /// Startup cleanup: delete the old Caches/Stems and Caches/Stems_v2 folders
+    /// from earlier stem mixes, and remove every leftover .m4a stem in the
+    /// current root. Current .caf stems stay and go through isValidStemFile first.
+    private static func purgeLegacyStems() {
         let root = stemsRoot
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let legacyRoots = ["Stems", "Stems_v2"].map { caches.appendingPathComponent($0, isDirectory: true) }
         Task.detached(priority: .utility) {
             let fm = FileManager.default
+            for legacy in legacyRoots where fm.fileExists(atPath: legacy.path) {
+                try? fm.removeItem(at: legacy)
+            }
             guard let enumerator = fm.enumerator(
                 at: root,
                 includingPropertiesForKeys: [.isRegularFileKey],
@@ -57,12 +63,8 @@ final class StemSeparatorService: ObservableObject {
         }
     }
 
-    /// Version tag in the hash input. Bump it when the stem signal chain changes
-    /// so old cached stems are ignored and separated again.
-    private static let stemCacheVersion = "v2-bleed-cancel"
-
     func trackHash(for track: Track) -> String {
-        let key = "\(track.id)|\(track.fileName)|\(track.fileSize)|\(track.duration)|\(Self.stemCacheVersion)"
+        let key = "\(track.id)|\(track.fileName)|\(track.fileSize)|\(track.duration)"
         let digest = SHA256.hash(data: Data(key.utf8))
         return digest.map { String(format: "%02x", $0) }.joined().prefix(32).description
     }
@@ -637,10 +639,8 @@ private enum StemSeparationWorker {
         var vocalR = [Float](repeating: 0, count: segment)
         var instL = [Float](repeating: 0, count: segment)
         var instR = [Float](repeating: 0, count: segment)
-        // Subtle residual bleed cancellation: subtract 6% of the vocal stem
-        // from drums + bass + other. Done on the raw Float32 samples before
-        // crossfade and the -6 dB headroom scale. The vocal stem stays unchanged.
-        let bleedCancel: Float = 0.06
+        // Instrumental is the pure sum drums + bass + other on the raw Float32
+        // samples. The vocal stem stays unchanged.
         for i in 0..<segment {
             let vL = reader.value(stem: 0, sample: i, channel: 0)
             let vR = reader.value(stem: 0, sample: i, channel: 1)
@@ -652,8 +652,8 @@ private enum StemSeparationWorker {
             let oR = reader.value(stem: 3, sample: i, channel: 1)
             vocalL[i] = vL
             vocalR[i] = vR
-            instL[i] = (dL + bL + oL) - bleedCancel * vL
-            instR[i] = (dR + bR + oR) - bleedCancel * vR
+            instL[i] = dL + bL + oL
+            instR[i] = dR + bR + oR
         }
         return StemFrames(
             vocal: StereoChunk(left: vocalL, right: vocalR),

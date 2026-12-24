@@ -412,16 +412,39 @@ struct AlbumDetailView: View {
                                 Text("\(album.tracks.count) \(album.tracks.count == 1 ? "track" : "tracks")")
                                     .font(.system(size: 12, weight: .medium))
                                     .foregroundStyle(.white.opacity(0.45))
-                                Button {
-                                    let ids = album.tracks.map { $0.id }
-                                    if let first = album.tracks.first {
-                                        model.playFromList(track: first, queueIds: ids, originAlbum: album)
+                                HStack(spacing: 8) {
+                                    Button {
+                                        let ids = album.tracks.map { $0.id }
+                                        if let first = album.tracks.first {
+                                            model.playFromList(track: first, queueIds: ids, originAlbum: album)
+                                        }
+                                        dismiss()
+                                    } label: {
+                                        PrimaryButtonLabel(title: "Play Album", systemImage: "play.fill")
                                     }
-                                    dismiss()
-                                } label: {
-                                    PrimaryButtonLabel(title: "Play Album", systemImage: "play.fill")
+                                    .buttonStyle(.plain)
+
+                                    Button {
+                                        model.shufflePlay(album.tracks, originAlbum: album)
+                                        dismiss()
+                                    } label: {
+                                        HStack(spacing: 6) {
+                                            Image(systemName: "shuffle")
+                                            Text("Shuffle")
+                                                .lineLimit(1)
+                                        }
+                                        .font(.system(size: 14, weight: .semibold))
+                                        .fixedSize(horizontal: true, vertical: false)
+                                        .foregroundStyle(.white)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 11)
+                                        .background(GlassBackground(cornerRadius: 22))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(album.tracks.isEmpty)
+                                    .opacity(album.tracks.isEmpty ? 0.45 : 1)
+                                    .accessibilityLabel("Shuffle Play Album")
                                 }
-                                .buttonStyle(.plain)
                                 .padding(.top, 4)
                             }
                             Spacer(minLength: 0)

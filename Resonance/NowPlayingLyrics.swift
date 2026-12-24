@@ -687,7 +687,7 @@ private struct NowPlayingSyncedLyricsView: View {
             ScrollViewReader { proxy in
                 ZStack(alignment: .bottom) {
                     ScrollView {
-                        LazyVStack(spacing: 22) {
+                        LazyVStack(spacing: 20) {
                             Color.clear.frame(height: 24)
                             ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
                                 let isActive = active.contains(index)
@@ -705,7 +705,7 @@ private struct NowPlayingSyncedLyricsView: View {
                             }
                             Color.clear.frame(height: 72)
                         }
-                        .padding(.horizontal, 22)
+                        .padding(.horizontal, 24)
                         .frame(maxWidth: 760)
                         .frame(maxWidth: .infinity)
                     }
@@ -827,17 +827,19 @@ private struct NowPlayingLyricLineRow: View, Equatable {
                         )
                     }
                 }
-                .font(Font.system(size: 25, weight: .bold))
+                .font(Font.system(size: 26, weight: .bold, design: .default))
+                .lineSpacing(2)
             } else {
                 Text(line.text.isEmpty ? " " : line.text)
-                    .font(Font.system(size: 25, weight: .bold))
-                    .foregroundStyle(isActive ? Color.white : (isPast ? Color.white.opacity(0.56) : Color.white.opacity(0.30)))
-                    .multilineTextAlignment(.center)
+                    .font(Font.system(size: 26, weight: .bold, design: .default))
+                    .foregroundStyle(isActive ? Color.white : Color.white.opacity(0.45))
+                    .multilineTextAlignment(.leading)
+                    .lineSpacing(2)
             }
         }
-        .frame(maxWidth: .infinity)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .opacity(line.isBackground ? 0.72 : 1.0)
-        .scaleEffect(isActive ? 1.04 : 0.96, anchor: .center)
+        .scaleEffect(isActive ? 1.04 : 0.96, anchor: .leading)
         .animation(.easeOut(duration: 0.22), value: isActive)
         .contentShape(Rectangle())
         .onTapGesture { onTap() }

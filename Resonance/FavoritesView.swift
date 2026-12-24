@@ -26,6 +26,24 @@ struct FavoritesView: View {
                 }
                 .padding(.bottom, 4)
 
+                Button {
+                    model.shufflePlay(favorites)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "shuffle")
+                        Text("Shuffle Play")
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(GlassBackground(cornerRadius: 18))
+                }
+                .buttonStyle(.plain)
+                .disabled(favorites.isEmpty)
+                .opacity(favorites.isEmpty ? 0.45 : 1)
+                .accessibilityLabel("Shuffle Play Favorites")
+
                 if favorites.isEmpty {
                     VStack(spacing: 14) {
                         Image(systemName: "heart")
