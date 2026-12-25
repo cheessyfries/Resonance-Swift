@@ -486,10 +486,26 @@ final class LibraryStore {
 
     private func newlyAddedOffset() -> Int { Int.random(in: 0...999) }
 
+    /// True only for paths inside this app's sandbox container.
+    private func isInsideAppSandbox(_ url: URL) -> Bool {
+        let home = URL(fileURLWithPath: NSHomeDirectory()).standardizedFileURL.path
+        let path = url.standardizedFileURL.path
+        let prefix = home.hasSuffix("/") ? home : home + "/"
+        return path.hasPrefix(prefix)
+    }
+
+    /// Deletes imported copies stored in the app sandbox. Files that live in
+    /// the user's own folders outside the sandbox are never removed.
     func deleteFiles(for track: Track) {
-        try? fm.removeItem(at: audioURL(for: track))
+        let audio = audioURL(for: track)
+        if isInsideAppSandbox(audio) {
+            try? fm.removeItem(at: audio)
+        }
         if let name = track.artworkName {
-            try? fm.removeItem(at: artworkURL(named: name))
+            let art = artworkURL(named: name)
+            if isInsideAppSandbox(art) {
+                try? fm.removeItem(at: art)
+            }
             imageCache.removeObject(forKey: name as NSString)
             thumbnailCache.removeAllObjects()
         }

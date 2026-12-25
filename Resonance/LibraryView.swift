@@ -72,6 +72,7 @@ struct LibraryView: View {
     @State private var showFilePicker = false
     @State private var showFolderPicker = false
     @State private var rackPosition: String?
+    @State private var pendingAlbumDeletion: AlbumGroup?
 
     private var albums: [AlbumGroup] { buildAlbumGroups(model.tracks) }
 
@@ -183,6 +184,24 @@ struct LibraryView: View {
                 .environmentObject(model)
                 .environmentObject(player)
         }
+        .alert(
+            "Delete \u{201C}\(pendingAlbumDeletion?.name ?? "album")\u{201D}?",
+            isPresented: Binding(
+                get: { pendingAlbumDeletion != nil },
+                set: { if !$0 { pendingAlbumDeletion = nil } }
+            ),
+            presenting: pendingAlbumDeletion
+        ) { album in
+            Button("Delete from Library", role: .destructive) {
+                model.deleteAlbum(album)
+                pendingAlbumDeletion = nil
+            }
+            Button("Cancel", role: .cancel) {
+                pendingAlbumDeletion = nil
+            }
+        } message: { album in
+            Text("This removes \(album.tracks.count) \(album.tracks.count == 1 ? "track" : "tracks") from your library and deletes the imported copies stored in this app.")
+        }
     }
 
     // MARK: Header & import
@@ -280,6 +299,23 @@ struct LibraryView: View {
                             AlbumCard(album: album)
                         }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button {
+                                model.playAlbum(album)
+                            } label: {
+                                Label("Play", systemImage: "play.fill")
+                            }
+                            Button {
+                                model.shuffleAlbum(album)
+                            } label: {
+                                Label("Shuffle", systemImage: "shuffle")
+                            }
+                            Button(role: .destructive) {
+                                pendingAlbumDeletion = album
+                            } label: {
+                                Label("Delete from Library", systemImage: "trash")
+                            }
+                        }
                         .id(album.key)
                         .scrollTransition(.interactive, axis: .horizontal) { content, phase in
                             content
@@ -380,6 +416,7 @@ struct AlbumCard: View {
                 .foregroundStyle(.white.opacity(0.4))
         }
         .frame(width: 184, alignment: .leading)
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 12))
     }
 }
 

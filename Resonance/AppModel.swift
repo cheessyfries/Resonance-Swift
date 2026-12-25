@@ -138,6 +138,23 @@ final class AppModel: ObservableObject {
         player.play(trackId: track.id, queueIds: queueIds, autoplay: true)
     }
 
+    /// Plays an album from track 1 in track order and starts playback immediately.
+    func playAlbum(_ album: AlbumGroup) {
+        guard let first = album.tracks.first else { return }
+        if player.shuffle {
+            player.shuffle = false
+            prefs.shuffle = false
+            savePrefs()
+        }
+        playbackOriginAlbum = album
+        player.play(trackId: first.id, queueIds: album.tracks.map { $0.id }, autoplay: true)
+    }
+
+    /// Shuffles all tracks of an album and starts playback immediately.
+    func shuffleAlbum(_ album: AlbumGroup) {
+        shufflePlay(album.tracks, originAlbum: album)
+    }
+
     /// Turns shuffle on, starts a random track from the list first, and uses the
     /// existing shuffled queue path for the rest of the list. Does not open Now Playing.
     func shufflePlay(_ list: [Track], originAlbum: AlbumGroup? = nil) {
@@ -361,6 +378,47 @@ final class AppModel: ObservableObject {
         if optionsTarget?.trackId == trackId { optionsTarget = nil }
         if selectedAlbumKey != nil {
             // Keep album selection in sync with the remaining library.
+        }
+    }
+
+    /// Removes every track of an album from the library, deletes only sandbox
+    /// copies, and stops playback when the current track belongs to that album.
+    func deleteAlbum(_ album: AlbumGroup) {
+        let albumTracks = tracks.filter { albumKey(for: $0) == album.key }
+        guard !albumTracks.isEmpty else { return }
+        let ids = albumTracks.map { $0.id }
+        let idSet = Set(ids)
+        let containsCurrent = player.currentTrackId.map { idSet.contains($0) } ?? false
+        if containsCurrent {
+            player.stopAndClear()
+            showingNowPlaying = false
+        } else {
+            for id in ids {
+                player.removeTrackFromEngine(trackId: id)
+            }
+        }
+        for track in albumTracks {
+            store.deleteFiles(for: track)
+        }
+        tracks.removeAll { idSet.contains($0.id) }
+        store.saveTracks(tracks)
+        if let selected = selectedAlbumKey, selected == album.key {
+            selectedAlbumKey = nil
+        }
+        if playbackOriginAlbum?.key == album.key {
+            playbackOriginAlbum = nil
+        }
+        if let targetId = optionsTarget?.trackId, idSet.contains(targetId) {
+            optionsTarget = nil
+        }
+        if let last = prefs.lastTrackId, idSet.contains(last) {
+            prefs.lastTrackId = nil
+            savePrefs()
+        }
+        for id in ids {
+            onlineMatchesByTrack[id] = nil
+            activeOnlineFileByTrack[id] = nil
+            autoLyricsAttempted.remove(id)
         }
     }
 

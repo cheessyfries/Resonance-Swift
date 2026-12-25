@@ -10,8 +10,16 @@ import Darwin
 /// and crossfades. Both decks feed a shared 10-band AVAudioUnitEQ and then the main mixer,
 /// with each player node using the source file format.
 final class PlayerEngine: NSObject, ObservableObject {
-    @Published var currentTrackId: String?
-    @Published var isPlaying = false
+    @Published var currentTrackId: String? {
+        didSet {
+            if oldValue != currentTrackId { publishSharedPlaybackState() }
+        }
+    }
+    @Published var isPlaying = false {
+        didSet {
+            if oldValue != isPlaying { publishSharedPlaybackState() }
+        }
+    }
     /// Current playback time. Not @Published on purpose: time ticks are sent through
     /// timePublisher so only views that display time re-render at the observer rate.
     private(set) var currentTime: Double = 0
@@ -102,6 +110,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var nowPlayingTrackId: String?
     private var resolvedArtwork: [String: UIImage] = [:]
     private var artworkLoadTask: Task<Void, Never>?
+    private var widgetCommandTimer: Timer?
+    private var sharedArtworkTrackId: String?
+    private var sharedArtworkData: Data?
 
     private var activeFile: AVAudioFile?
     private var standbyFile: AVAudioFile?
@@ -124,13 +135,16 @@ final class PlayerEngine: NSObject, ObservableObject {
         configureEngine()
         configureRemoteCommands()
         configureNotifications()
+        startWidgetCommandObservation()
         startTimeUpdates()
+        publishSharedPlaybackState()
     }
 
     deinit {
         artworkLoadTask?.cancel()
         displayLink?.invalidate()
         fadeTimer?.invalidate()
+        widgetCommandTimer?.invalidate()
         for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
         }
@@ -279,6 +293,84 @@ final class PlayerEngine: NSObject, ObservableObject {
                 playerNodes[activeDeck].play()
             }
         }
+    }
+
+    // MARK: Widget shared state
+
+    /// Writes the current playback state into the App Group store and reloads widgets.
+    private func publishSharedPlaybackState() {
+        guard let track = track(withId: currentTrackId) else {
+            sharedArtworkTrackId = nil
+            sharedArtworkData = nil
+            SharedPlaybackStore.savePlaybackState(
+                title: "",
+                artist: "",
+                album: "",
+                isPlaying: false,
+                trackId: nil,
+                artworkData: nil
+            )
+            return
+        }
+        let image = resolvedArtwork[track.id] ?? artworkProvider(track)
+        if sharedArtworkTrackId != track.id || (sharedArtworkData == nil && image != nil) {
+            sharedArtworkData = SharedPlaybackStore.compressedArtworkJPEG(from: image)
+            sharedArtworkTrackId = track.id
+        }
+        SharedPlaybackStore.savePlaybackState(
+            title: track.title,
+            artist: track.artist,
+            album: track.album,
+            isPlaying: isPlaying,
+            trackId: track.id,
+            artworkData: sharedArtworkData
+        )
+    }
+
+    /// Polls the shared command channel while active and reads pending commands
+    /// from the widget extension so button taps reach the player.
+    private func startWidgetCommandObservation() {
+        widgetCommandTimer?.invalidate()
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.processPendingWidgetCommand()
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        widgetCommandTimer = timer
+        notificationTokens.append(NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.processPendingWidgetCommand()
+        })
+        DispatchQueue.main.async { [weak self] in
+            self?.processPendingWidgetCommand()
+        }
+    }
+
+    /// Runs a widget toggle/next command for the expected track. Stale or idle
+    /// commands are dropped safely so the app never crashes.
+    func processPendingWidgetCommand() {
+        guard let command = SharedPlaybackStore.loadPendingCommand() else { return }
+        guard let expected = command.expectedTrackId else {
+            SharedPlaybackStore.markCommandHandled(timestamp: command.timestamp)
+            return
+        }
+        guard let current = currentTrackId ?? loadedTrackId else {
+            // The app may still be restoring the last track. Leave the command pending.
+            return
+        }
+        guard expected == current else {
+            SharedPlaybackStore.markCommandHandled(timestamp: command.timestamp)
+            return
+        }
+        switch command.action {
+        case .togglePlayPause:
+            togglePlay()
+        case .next:
+            next()
+        }
+        SharedPlaybackStore.markCommandHandled(timestamp: command.timestamp)
     }
 
     // MARK: Remote commands and Now Playing
@@ -435,6 +527,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             self?.resolvedArtwork[trackId] = resolved
             guard let self, self.currentTrackId == trackId else { return }
             self.applyArtwork(resolved)
+            self.publishSharedPlaybackState()
         }
     }
 
