@@ -319,6 +319,7 @@ private struct NowPlayingLyricsSearchSheet: View {
     @State private var hasSearched = false
     @State private var errorMessage: String?
     @State private var applyError: String?
+    @State private var failedCandidateId: String?
     @State private var applyingId: String?
 
     init(track: Track, onApplied: @escaping () -> Void = {}) {
@@ -337,18 +338,6 @@ private struct NowPlayingLyricsSearchSheet: View {
             VStack(alignment: .leading, spacing: 12) {
                 header
                 searchBar
-                if let applyError, !applyError.isEmpty {
-                    Text(applyError)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(10)
-                        .background(
-                            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .fill(Color.red.opacity(0.28))
-                        )
-                }
                 content
             }
             .padding(.horizontal, 18)
@@ -501,49 +490,59 @@ private struct NowPlayingLyricsSearchSheet: View {
 
     private func resultRow(_ c: OnlineCandidate) -> some View {
         let isApplying = applyingId == c.id
+        let isFailed = failedCandidateId == c.id
         return Button {
             applyCandidate(c)
         } label: {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(c.title)
-                        .font(.system(size: 14.5, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                    Text(c.artists.joined(separator: ", "))
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .lineLimit(1)
-                    HStack(spacing: 5) {
-                        PillBadge(text: c.sourceLabel, color: sourceColor(c.source))
-                        PillBadge(text: c.formatLabel, color: .white)
-                        if let ttmlBadge = c.ttmlBadge {
-                            PillBadge(text: ttmlBadge, color: .pink)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(c.title)
+                            .font(.system(size: 14.5, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(2)
+                            .multilineTextAlignment(.leading)
+                        Text(c.artists.joined(separator: ", "))
+                            .font(.system(size: 12))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .lineLimit(1)
+                        HStack(spacing: 5) {
+                            PillBadge(text: c.sourceLabel, color: sourceColor(c.source))
+                            PillBadge(text: c.formatLabel, color: .white)
+                            if let ttmlBadge = c.ttmlBadge {
+                                PillBadge(text: ttmlBadge, color: .pink)
+                            }
+                            if c.hasWordSync {
+                                PillBadge(text: "Word-Synced", color: .purple)
+                            } else if c.isSynced {
+                                PillBadge(text: "Synced", color: .green)
+                            }
+                            if c.isExplicitCandidate {
+                                PillBadge(text: "Explicit", color: .pink)
+                            }
                         }
-                        if c.hasWordSync {
-                            PillBadge(text: "Word-Synced", color: .purple)
-                        } else if c.isSynced {
-                            PillBadge(text: "Synced", color: .green)
-                        }
-                        if c.isExplicitCandidate {
-                            PillBadge(text: "Explicit", color: .pink)
+                        if let dur = c.duration {
+                            Text(formatTime(dur))
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.45))
                         }
                     }
-                    if let dur = c.duration {
-                        Text(formatTime(dur))
-                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.45))
+                    Spacer(minLength: 4)
+                    if isApplying {
+                        ProgressView().tint(.white).padding(.top, 4)
+                    } else {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.6))
+                            .padding(.top, 2)
                     }
                 }
-                Spacer(minLength: 4)
-                if isApplying {
-                    ProgressView().tint(.white).padding(.top, 4)
-                } else {
-                    Image(systemName: "arrow.down.circle")
-                        .font(.system(size: 17, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.6))
-                        .padding(.top, 2)
+                if isFailed, let applyError, !applyError.isEmpty {
+                    Text(applyError)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.orange)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
             .padding(12)
@@ -558,7 +557,7 @@ private struct NowPlayingLyricsSearchSheet: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(applyingId != nil)
+        .disabled(isApplying)
     }
 
     private func sourceColor(_ source: OnlineSource) -> Color {
@@ -584,6 +583,7 @@ private struct NowPlayingLyricsSearchSheet: View {
         isSearching = true
         errorMessage = nil
         applyError = nil
+        failedCandidateId = nil
         let duration: Double = (player.currentTrackId == track.id && player.duration > 0)
             ? player.duration
             : track.duration
@@ -616,6 +616,7 @@ private struct NowPlayingLyricsSearchSheet: View {
         guard applyingId == nil else { return }
         applyingId = candidate.id
         applyError = nil
+        failedCandidateId = nil
         let duration: Double = (player.currentTrackId == track.id && player.duration > 0)
             ? player.duration
             : track.duration
@@ -636,9 +637,8 @@ private struct NowPlayingLyricsSearchSheet: View {
                     onApplied()
                     dismiss()
                 } else {
-                    applyError = res.message.isEmpty
-                        ? "Could not load lyrics from \(candidate.sourceLabel)."
-                        : res.message
+                    applyError = "Could not load lyrics. Try again."
+                    failedCandidateId = candidate.id
                 }
             }
         }

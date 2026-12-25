@@ -63,7 +63,7 @@ struct FlowLayout: Layout {
 
 /// Draws one word by concatenating its syllable Text values. Text addition keeps
 /// native kerning and zero gap between syllables. Static rows draw every word in
-/// white; the row applies line-level dimming and blur.
+/// white; the row applies line-level opacity and scale.
 struct LyricWordView: View {
     let word: LyricWord
 
@@ -847,6 +847,7 @@ struct SyncedLyricsList: View {
                                 }
                             )
                             .equatable()
+                            .animation(.easeOut(duration: 0.25), value: activeLineIndices)
                             .id(index)
                         }
                         Color.clear.frame(height: bottomSpacerHeight)
@@ -978,8 +979,6 @@ private struct SyncedLyricRow: View, Equatable {
 
     private var wordGroups: [LyricWord] { line.wordGroups }
 
-    private var baseOpacity: Double { line.isBackground ? 0.72 : 1.0 }
-
     var body: some View {
         Group {
             if isLineActive && wordSyncEnabled && !wordGroups.isEmpty {
@@ -993,10 +992,8 @@ private struct SyncedLyricRow: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .blur(radius: isLineActive ? 0 : 1.5)
-        .opacity(baseOpacity * (isLineActive ? 1.0 : 0.38))
-        .scaleEffect(isLineActive ? 1.04 : 0.96, anchor: .leading)
-        .animation(.easeInOut(duration: 0.25), value: isLineActive)
+        .opacity(isLineActive ? 1.0 : 0.38)
+        .scaleEffect(isLineActive ? 1.0 : 0.96, anchor: .leading)
         .contentShape(Rectangle())
         .onTapGesture {
             onTap(max(0, line.startTime - offsetSeconds))
@@ -1008,7 +1005,7 @@ private struct SyncedLyricRow: View, Equatable {
 
 /// Static line drawing for inactive rows and for active rows without word
 /// timing. It has no TimelineView and no per-frame work. Every word is drawn in
-/// white; the row applies line-level dimming, blur and scale.
+/// white; the row applies line-level opacity and scale.
 private struct SyncedStaticLyricLine: View {
     let line: LyricLine
 
