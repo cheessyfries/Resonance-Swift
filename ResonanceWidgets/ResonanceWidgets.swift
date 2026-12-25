@@ -235,10 +235,10 @@ struct WidgetArtwork: View {
             if let data, let uiImage = UIImage(data: data) {
                 Image(uiImage: uiImage)
                     .resizable()
+                    .widgetAccentedRenderingMode(.fullColor)
                     .scaledToFill()
                     .frame(width: size, height: size)
                     .clipped()
-                    .widgetAccentedRenderingMode(.fullColor)
             } else {
                 WidgetArtworkPlaceholder(size: size, cornerRadius: cornerRadius)
             }
