@@ -144,12 +144,12 @@ enum WidgetSyncStore {
               let copyValue = secTaskFunction("SecTaskCopyValueForEntitlement", as: SecTaskCopyValueForEntitlementFn.self),
               let task = createTask(kCFAllocatorDefault) else { return [] }
         defer {
-            Unmanaged<CFTypeRef>.fromOpaque(task).release()
+            Unmanaged<CFTypeRef>.fromOpaque(UnsafeRawPointer(task)).release()
         }
         guard let rawValue = copyValue(task, "com.apple.security.application-groups" as CFString, nil) else {
             return []
         }
-        let value = Unmanaged<CFTypeRef>.fromOpaque(rawValue).takeRetainedValue()
+        let value = Unmanaged<CFTypeRef>.fromOpaque(UnsafeRawPointer(rawValue)).takeRetainedValue()
         if let array = value as? NSArray {
             return array.compactMap { $0 as? String }
         }
@@ -280,20 +280,14 @@ enum WidgetSyncStore {
         }
 
         // Artwork is stored as a JPEG file in the App Group container when a
-        // container exists. If it does not, the JPEG goes into the Keychain
-        // payload as base64 under the size limit.
-        var artworkInContainer = false
+        // container exists. The Keychain payload always carries a base64 copy
+        // sized to stay under the payload limit, so the widget still finds the
+        // art when the App Group container is missing on its side.
         if let fileURL = artworkFileURL {
             if let cleanArtwork {
-                do {
-                    try cleanArtwork.write(to: fileURL, options: .atomic)
-                    artworkInContainer = true
-                } catch {
-                    artworkInContainer = false
-                }
+                try? cleanArtwork.write(to: fileURL, options: .atomic)
             } else {
                 try? FileManager.default.removeItem(at: fileURL)
-                artworkInContainer = true
             }
         }
 
@@ -306,10 +300,7 @@ enum WidgetSyncStore {
             trackId: cleanTrackId,
             artworkBase64: nil
         )
-        if let data = keychainPayloadData(
-            base: basePayload,
-            artworkData: artworkInContainer ? nil : cleanArtwork
-        ) {
+        if let data = keychainPayloadData(base: basePayload, artworkData: cleanArtwork) {
             saveKeychainData(data, account: playbackAccount)
         }
 
