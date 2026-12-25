@@ -8,10 +8,10 @@ struct TogglePlayPauseIntent: AppIntent {
 
     func perform() async throws -> some IntentResult {
         let state = WidgetSyncStore.load()
-        WidgetSyncStore.requestCommand(.togglePlayPause, expectedTrackId: state.trackId)
         if state.hasTrack {
             WidgetSyncStore.setOptimisticPlaying(!state.isPlaying, expectedTrackId: state.trackId)
         }
+        WidgetSyncStore.requestCommand(.togglePlayPause, expectedTrackId: state.trackId)
         return .result()
     }
 }

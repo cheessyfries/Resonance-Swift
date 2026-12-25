@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import AVFoundation
 import MediaPlayer
 import UIKit
@@ -145,6 +146,12 @@ final class PlayerEngine: NSObject, ObservableObject {
         displayLink?.invalidate()
         fadeTimer?.invalidate()
         widgetCommandTimer?.invalidate()
+        CFNotificationCenterRemoveObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            CFNotificationName(rawValue: WidgetSyncStore.commandDarwinNotification as CFString),
+            nil
+        )
         for token in notificationTokens {
             NotificationCenter.default.removeObserver(token)
         }
@@ -312,7 +319,10 @@ final class PlayerEngine: NSObject, ObservableObject {
             )
             return
         }
-        let image = resolvedArtwork[track.id] ?? artworkProvider(track)
+        let candidate = resolvedArtwork[track.id] ?? artworkProvider(track)
+        // The lock screen placeholder must not be saved as widget artwork.
+        // Missing source artwork saves nil so the widget shows its placeholder.
+        let image: UIImage? = (candidate === PlayerEngine.placeholderArtwork) ? nil : candidate
         if sharedArtworkTrackId != track.id || (sharedArtworkData == nil && image != nil) {
             sharedArtworkData = WidgetSyncStore.compressedArtworkJPEG(from: image)
             sharedArtworkTrackId = track.id
@@ -327,8 +337,9 @@ final class PlayerEngine: NSObject, ObservableObject {
         )
     }
 
-    /// Polls the shared command channel while active and reads pending commands
-    /// from the widget extension so button taps reach the player.
+    /// Polls the shared command channel while active, listens for the Darwin
+    /// notification posted by widget buttons, and reads pending commands when
+    /// the app becomes active so button taps reach the player right away.
     private func startWidgetCommandObservation() {
         widgetCommandTimer?.invalidate()
         let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
@@ -336,6 +347,14 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         RunLoop.main.add(timer, forMode: .common)
         widgetCommandTimer = timer
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            Unmanaged.passUnretained(self).toOpaque(),
+            PlayerEngine.darwinCommandCallback,
+            WidgetSyncStore.commandDarwinNotification as CFString,
+            nil,
+            .deliverImmediately
+        )
         notificationTokens.append(NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification,
             object: nil,
@@ -345,6 +364,16 @@ final class PlayerEngine: NSObject, ObservableObject {
         })
         DispatchQueue.main.async { [weak self] in
             self?.processPendingWidgetCommand()
+        }
+    }
+
+    /// C callback for the Darwin notification. It hops to the main queue and
+    /// runs the pending widget command in this engine at once.
+    private static let darwinCommandCallback: CFNotificationCallback = { _, observer, _, _, _ in
+        guard let observer else { return }
+        let engine = Unmanaged<PlayerEngine>.fromOpaque(UnsafeRawPointer(observer)).takeUnretainedValue()
+        DispatchQueue.main.async {
+            engine.processPendingWidgetCommand()
         }
     }
 

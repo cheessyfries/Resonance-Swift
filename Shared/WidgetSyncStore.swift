@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Security
 import UIKit
 import WidgetKit
@@ -48,7 +49,12 @@ enum WidgetSyncStore {
     private static let commandStateAccount = "widgetCommandState"
 
     private static let artworkFileName = "widget-art.jpg"
-    private static let keychainPayloadByteLimit = 20_000
+    private static let artworkByteLimit = 15_000
+    private static let keychainPayloadByteLimit = 30_000
+
+    /// Darwin notification posted after a widget command is written, so the
+    /// main app can run it at once when it is running.
+    static let commandDarwinNotification = "com.resonance.music.playbackCommand"
 
     struct State: Equatable {
         var title: String
@@ -262,7 +268,7 @@ enum WidgetSyncStore {
         artworkData: Data?
     ) {
         let cleanTrackId: String? = (trackId?.isEmpty == true) ? nil : trackId
-        let cleanArtwork: Data? = (artworkData?.isEmpty == true) ? nil : artworkData
+        let cleanArtwork: Data? = normalizedArtworkData(artworkData)
         let now = Date().timeIntervalSince1970
 
         if let defaults = groupDefaults() {
@@ -313,11 +319,11 @@ enum WidgetSyncStore {
             payload.artworkBase64 = nil
             return encodePayload(payload)
         }
-        for candidate in artworkCandidates(from: artworkData) {
-            payload.artworkBase64 = candidate.base64EncodedString()
-            if let data = encodePayload(payload), data.count <= keychainPayloadByteLimit {
-                return data
-            }
+        // The artwork is already the small widget JPEG, so the same bytes go
+        // into the Keychain copy as well as the App Group file.
+        payload.artworkBase64 = artworkData.base64EncodedString()
+        if let data = encodePayload(payload), data.count <= keychainPayloadByteLimit {
+            return data
         }
         payload.artworkBase64 = nil
         return encodePayload(payload)
@@ -355,7 +361,20 @@ enum WidgetSyncStore {
         if let data = try? JSONEncoder().encode(payload) {
             saveKeychainData(data, account: commandAccount)
         }
+        postCommandDarwinNotification()
         reloadWidgets()
+    }
+
+    /// Posts the Darwin notification that wakes the running app to run the
+    /// pending widget command without waiting for the next poll.
+    private static func postCommandDarwinNotification() {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName(rawValue: commandDarwinNotification as CFString),
+            nil,
+            nil,
+            true
+        )
     }
 
     static func loadPendingCommand() -> WidgetCommandRequest? {
@@ -484,63 +503,48 @@ enum WidgetSyncStore {
 
     // MARK: - Artwork
 
-    /// Downscales artwork to max 200 px and compresses it as JPEG at 0.7 quality.
-    static func compressedArtworkJPEG(
-        from image: UIImage?,
-        maxPixelSize: CGFloat = 200,
-        quality: CGFloat = 0.7,
-        maxBytes: Int = 100_000
-    ) -> Data? {
+    /// Downscales artwork for the widget: aspect-fills the image into an opaque
+    /// 160x160 point square, then compresses it as JPEG at 0.65 quality. Lower
+    /// quality steps keep the bytes under ~15 KB, so the same data fits the App
+    /// Group file, the Keychain payload and the WidgetKit snapshot archive.
+    static func compressedArtworkJPEG(from image: UIImage?) -> Data? {
         guard let image else { return nil }
-        guard var data = resizedJPEG(from: image, maxPixelSize: maxPixelSize, quality: quality) else {
-            return nil
-        }
-        if data.count <= maxBytes { return data }
-        var currentQuality = quality
-        while data.count > maxBytes, currentQuality > 0.2 {
-            currentQuality -= 0.1
-            guard let next = resizedJPEG(from: image, maxPixelSize: maxPixelSize, quality: currentQuality) else {
-                break
-            }
-            data = next
-        }
-        return data.count <= maxBytes ? data : nil
-    }
-
-    private static func resizedJPEG(from image: UIImage, maxPixelSize: CGFloat, quality: CGFloat) -> Data? {
-        let size = image.size
-        guard size.width > 0, size.height > 0 else { return nil }
-        let scale = min(1, maxPixelSize / max(size.width, size.height))
-        let target = CGSize(
-            width: max(1, (size.width * scale).rounded()),
-            height: max(1, (size.height * scale).rounded())
-        )
+        let square = CGSize(width: 160, height: 160)
+        let sourceSize = image.size
+        guard sourceSize.width > 0, sourceSize.height > 0 else { return nil }
         let format = UIGraphicsImageRendererFormat.default()
         format.scale = 1
         format.opaque = true
-        let renderer = UIGraphicsImageRenderer(size: target, format: format)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: target))
+        let renderer = UIGraphicsImageRenderer(size: square, format: format)
+        let rendered = renderer.image { _ in
+            let scale = max(square.width / sourceSize.width, square.height / sourceSize.height)
+            let drawSize = CGSize(width: sourceSize.width * scale, height: sourceSize.height * scale)
+            let origin = CGPoint(
+                x: (square.width - drawSize.width) / 2,
+                y: (square.height - drawSize.height) / 2
+            )
+            image.draw(in: CGRect(origin: origin, size: drawSize))
         }
-        return resized.jpegData(compressionQuality: quality)
+        guard var data = rendered.jpegData(compressionQuality: 0.65) else { return nil }
+        var quality: CGFloat = 0.65
+        while data.count > artworkByteLimit, quality > 0.25 {
+            quality -= 0.1
+            guard let next = rendered.jpegData(compressionQuality: quality) else { break }
+            data = next
+        }
+        return data.count <= artworkByteLimit ? data : nil
     }
 
-    /// Original JPEG first, then smaller and lower quality copies, so the
-    /// Keychain payload with base64 artwork stays under the size limit.
-    private static func artworkCandidates(from data: Data) -> [Data] {
-        var results: [Data] = [data]
-        guard let image = UIImage(data: data) else { return results }
-        for size in [140, 100, 72] {
-            for quality in [0.6, 0.4, 0.25] {
-                if let candidate = resizedJPEG(
-                    from: image,
-                    maxPixelSize: CGFloat(size),
-                    quality: CGFloat(quality)
-                ), !results.contains(candidate) {
-                    results.append(candidate)
-                }
-            }
+    /// Makes sure artwork written to the shared store is always the small
+    /// widget JPEG. Missing, empty or undecodable data becomes nil so the
+    /// widget draws its music-note placeholder instead of a blank square.
+    private static func normalizedArtworkData(_ data: Data?) -> Data? {
+        guard let data, !data.isEmpty, let image = UIImage(data: data) else { return nil }
+        let pixelSize = image.cgImage.map { max($0.width, $0.height) }
+            ?? Int((max(image.size.width, image.size.height) * image.scale).rounded())
+        if pixelSize <= 160, data.count <= artworkByteLimit {
+            return data
         }
-        return results
+        return compressedArtworkJPEG(from: image)
     }
 }
