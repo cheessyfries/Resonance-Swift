@@ -22,6 +22,31 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Build widget extension first
+        run: |
+          set +e
+          xcodebuild build \
+            -project Resonance.xcodeproj \
+            -scheme ResonanceWidgets \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$PWD/build/widget-derived" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            ONLY_ACTIVE_ARCH=NO \
+            > widget-build.log 2>&1
+          status=$?
+          if [ $status -ne 0 ]; then
+            echo "===== WIDGET BUILD ERRORS ====="
+            grep -E "error:|fatal error|BUILD FAILED|The following build commands failed" widget-build.log | sed 's|/Users/runner/work/Resonance-Swift/Resonance-Swift/||g' | sort -u | head -n 60
+            echo "===== END WIDGET BUILD ERRORS ====="
+            exit $status
+          fi
+          echo "Widget extension build succeeded"
+
       - name: Build unsigned archive
         run: |
           set +e
@@ -51,11 +76,22 @@ jobs:
         run: |
           set -euo pipefail
           APP_PATH="build/Resonance.xcarchive/Products/Applications/Resonance.app"
+          WIDGET_PATH="$APP_PATH/PlugIns/ResonanceWidgets.appex"
           test -d "$APP_PATH"
+          echo "===== PlugIns contents ====="
+          ls -la "$APP_PATH/PlugIns"
+          test -d "$WIDGET_PATH"
+          echo "===== ResonanceWidgets.appex contents ====="
+          ls -la "$WIDGET_PATH"
+          echo "Widget bundle id: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$WIDGET_PATH/Info.plist")"
+          echo "Widget extension point: $(/usr/libexec/PlistBuddy -c 'Print :NSExtension:NSExtensionPointIdentifier' "$WIDGET_PATH/Info.plist")"
           rm -rf Payload Resonance.ipa
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/Resonance.app
+          test -d "Payload/Resonance.app/PlugIns/ResonanceWidgets.appex"
           zip -qry Resonance.ipa Payload
+          echo "===== IPA PlugIns entries ====="
+          unzip -l Resonance.ipa | grep "Payload/Resonance.app/PlugIns/" || true
           ls -lh Resonance.ipa
 
       - name: Upload IPA
@@ -70,5 +106,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: build-log
-          path: build.log
+          path: |
+            build.log
+            widget-build.log
           if-no-files-found: ignore
