@@ -238,6 +238,7 @@ struct WidgetArtwork: View {
                     .scaledToFill()
                     .frame(width: size, height: size)
                     .clipped()
+                    .widgetAccentedRenderingMode(.fullColor)
             } else {
                 WidgetArtworkPlaceholder(size: size, cornerRadius: cornerRadius)
             }

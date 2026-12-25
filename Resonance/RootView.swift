@@ -137,16 +137,16 @@ struct MiniPlayerPill: View {
 
     var body: some View {
         if let track = model.currentTrack {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 Button {
                     model.openNowPlaying()
                 } label: {
                     HStack(spacing: 10) {
                         ZStack {
-                            MiniPlayerArtwork(artworkName: track.artworkName, size: 34)
+                            MiniPlayerArtwork(artworkName: track.artworkName, size: 42)
                             MiniPlayerProgressRing()
                         }
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                         VStack(alignment: .leading, spacing: 1) {
                             MiniPlayerMarqueeText(
                                 text: track.title,
@@ -157,8 +157,8 @@ struct MiniPlayerPill: View {
                             )
                             MiniPlayerMarqueeText(
                                 text: track.artist,
-                                font: .system(size: 12, weight: .medium),
-                                color: .white.opacity(0.62),
+                                font: .system(size: 12, weight: .regular),
+                                color: .secondary,
                                 isPlaying: player.isPlaying,
                                 height: 16
                             )
@@ -168,21 +168,20 @@ struct MiniPlayerPill: View {
                         .layoutPriority(1)
                         .id(track.id)
                     }
-                    .padding(.leading, 10)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open Now Playing for \(track.title)")
 
-                HStack(spacing: 16) {
+                HStack(spacing: 18) {
                     Button {
                         player.togglePlay()
                     } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 16, weight: .bold))
+                            .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: 32, height: 44)
+                            .frame(width: 28, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -192,18 +191,21 @@ struct MiniPlayerPill: View {
                         player.next()
                     } label: {
                         Image(systemName: "forward.end.fill")
-                            .font(.system(size: 15, weight: .bold))
+                            .font(.system(size: 18, weight: .bold))
                             .foregroundStyle(.white)
-                            .frame(width: 32, height: 44)
+                            .frame(width: 28, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Next track")
                 }
             }
-            .padding(.trailing, 14)
+            .padding(.leading, 6)
+            .padding(.vertical, 6)
+            .padding(.trailing, 16)
             .frame(maxWidth: .infinity)
-            .frame(height: 54)
+            .frame(height: 56)
+            .clipShape(Capsule())
             .matchedTransitionSource(id: "nowPlayingCard", in: playerNamespace)
         }
     }
@@ -255,13 +257,15 @@ private struct MiniPlayerProgressRing: View {
     var body: some View {
         ZStack {
             Circle()
+                .inset(by: 1.1)
                 .stroke(Color.white.opacity(0.2), lineWidth: 2.2)
             Circle()
+                .inset(by: 1.1)
                 .trim(from: 0, to: progress)
                 .stroke(Color.white, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .frame(width: 36, height: 36)
+        .frame(width: 44, height: 44)
         .onAppear { updateProgress(player.currentTime) }
         .onReceive(player.timePublisher) { newValue in
             updateProgress(newValue)
