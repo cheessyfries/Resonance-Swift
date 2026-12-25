@@ -7,10 +7,10 @@ struct TogglePlayPauseIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult {
-        let state = SharedPlaybackStore.load()
-        SharedPlaybackStore.requestCommand(.togglePlayPause, expectedTrackId: state.trackId)
+        let state = WidgetSyncStore.load()
+        WidgetSyncStore.requestCommand(.togglePlayPause, expectedTrackId: state.trackId)
         if state.hasTrack {
-            SharedPlaybackStore.setOptimisticPlaying(!state.isPlaying, expectedTrackId: state.trackId)
+            WidgetSyncStore.setOptimisticPlaying(!state.isPlaying, expectedTrackId: state.trackId)
         }
         return .result()
     }
@@ -23,8 +23,8 @@ struct NextTrackIntent: AppIntent {
     static var openAppWhenRun: Bool = false
 
     func perform() async throws -> some IntentResult {
-        let state = SharedPlaybackStore.load()
-        SharedPlaybackStore.requestCommand(.next, expectedTrackId: state.trackId)
+        let state = WidgetSyncStore.load()
+        WidgetSyncStore.requestCommand(.next, expectedTrackId: state.trackId)
         return .result()
     }
 }

@@ -302,7 +302,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         guard let track = track(withId: currentTrackId) else {
             sharedArtworkTrackId = nil
             sharedArtworkData = nil
-            SharedPlaybackStore.savePlaybackState(
+            WidgetSyncStore.savePlaybackState(
                 title: "",
                 artist: "",
                 album: "",
@@ -314,10 +314,10 @@ final class PlayerEngine: NSObject, ObservableObject {
         }
         let image = resolvedArtwork[track.id] ?? artworkProvider(track)
         if sharedArtworkTrackId != track.id || (sharedArtworkData == nil && image != nil) {
-            sharedArtworkData = SharedPlaybackStore.compressedArtworkJPEG(from: image)
+            sharedArtworkData = WidgetSyncStore.compressedArtworkJPEG(from: image)
             sharedArtworkTrackId = track.id
         }
-        SharedPlaybackStore.savePlaybackState(
+        WidgetSyncStore.savePlaybackState(
             title: track.title,
             artist: track.artist,
             album: track.album,
@@ -351,9 +351,9 @@ final class PlayerEngine: NSObject, ObservableObject {
     /// Runs a widget toggle/next command for the expected track. Stale or idle
     /// commands are dropped safely so the app never crashes.
     func processPendingWidgetCommand() {
-        guard let command = SharedPlaybackStore.loadPendingCommand() else { return }
+        guard let command = WidgetSyncStore.loadPendingCommand() else { return }
         guard let expected = command.expectedTrackId else {
-            SharedPlaybackStore.markCommandHandled(timestamp: command.timestamp)
+            WidgetSyncStore.markCommandHandled(timestamp: command.timestamp)
             return
         }
         guard let current = currentTrackId ?? loadedTrackId else {
@@ -361,7 +361,7 @@ final class PlayerEngine: NSObject, ObservableObject {
             return
         }
         guard expected == current else {
-            SharedPlaybackStore.markCommandHandled(timestamp: command.timestamp)
+            WidgetSyncStore.markCommandHandled(timestamp: command.timestamp)
             return
         }
         switch command.action {
@@ -370,7 +370,7 @@ final class PlayerEngine: NSObject, ObservableObject {
         case .next:
             next()
         }
-        SharedPlaybackStore.markCommandHandled(timestamp: command.timestamp)
+        WidgetSyncStore.markCommandHandled(timestamp: command.timestamp)
     }
 
     // MARK: Remote commands and Now Playing

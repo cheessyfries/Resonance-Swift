@@ -7,7 +7,7 @@ import UIKit
 
 struct ResonanceWidgetEntry: TimelineEntry {
     let date: Date
-    let state: SharedPlaybackStore.State
+    let state: WidgetSyncStore.State
 }
 
 struct ResonanceTimelineProvider: TimelineProvider {
@@ -16,13 +16,12 @@ struct ResonanceTimelineProvider: TimelineProvider {
     }
 
     func getSnapshot(in context: Context, completion: @escaping (ResonanceWidgetEntry) -> Void) {
-        completion(ResonanceWidgetEntry(date: Date(), state: SharedPlaybackStore.load()))
+        completion(ResonanceWidgetEntry(date: Date(), state: WidgetSyncStore.load()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<ResonanceWidgetEntry>) -> Void) {
-        let entry = ResonanceWidgetEntry(date: Date(), state: SharedPlaybackStore.load())
-        let refresh = Date().addingTimeInterval(15)
-        completion(Timeline(entries: [entry], policy: .after(refresh)))
+        let entry = ResonanceWidgetEntry(date: Date(), state: WidgetSyncStore.load())
+        completion(Timeline(entries: [entry], policy: .never))
     }
 }
 
@@ -70,7 +69,7 @@ struct ResonanceWidgetEntryView: View {
 // MARK: - Small widget
 
 struct ResonanceSmallWidgetView: View {
-    let state: SharedPlaybackStore.State
+    let state: WidgetSyncStore.State
 
     var body: some View {
         if state.hasTrack {
@@ -118,7 +117,7 @@ struct ResonanceSmallWidgetView: View {
 // MARK: - Medium widget
 
 struct ResonanceMediumWidgetView: View {
-    let state: SharedPlaybackStore.State
+    let state: WidgetSyncStore.State
 
     var body: some View {
         HStack(spacing: 14) {
