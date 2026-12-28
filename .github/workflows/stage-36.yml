@@ -1,5 +1,6 @@
 name: Stage sync files
 on:
+  push:
   workflow_dispatch:
 
 jobs:
