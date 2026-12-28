@@ -143,21 +143,21 @@ struct MiniPlayerPill: View {
                 } label: {
                     HStack(spacing: 10) {
                         ZStack {
-                            MiniPlayerArtwork(artworkName: track.artworkName, size: 42)
+                            MiniPlayerArtwork(artworkName: track.artworkName, size: 38)
                             MiniPlayerProgressRing()
                         }
-                        .frame(width: 44, height: 44)
+                        .frame(width: 38, height: 38)
                         VStack(alignment: .leading, spacing: 1) {
                             MiniPlayerMarqueeText(
                                 text: track.title,
-                                font: .system(size: 14, weight: .semibold),
+                                font: .system(size: 13.5, weight: .semibold),
                                 color: .white,
                                 isPlaying: player.isPlaying,
                                 height: 18
                             )
                             MiniPlayerMarqueeText(
                                 text: track.artist,
-                                font: .system(size: 12, weight: .regular),
+                                font: .system(size: 11.5, weight: .regular),
                                 color: .secondary,
                                 isPlaying: player.isPlaying,
                                 height: 16
@@ -179,7 +179,7 @@ struct MiniPlayerPill: View {
                         player.togglePlay()
                     } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(.white)
                             .frame(width: 36, height: 44)
                             .contentShape(Rectangle())
@@ -191,7 +191,7 @@ struct MiniPlayerPill: View {
                         player.next()
                     } label: {
                         Image(systemName: "forward.fill")
-                            .font(.system(size: 17, weight: .semibold))
+                            .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(.white)
                             .frame(width: 36, height: 44)
                             .contentShape(Rectangle())
@@ -200,11 +200,11 @@ struct MiniPlayerPill: View {
                     .accessibilityLabel("Next track")
                 }
             }
-            .padding(.leading, 6)
-            .padding(.vertical, 6)
+            .padding(.leading, 7)
+            .padding(.vertical, 7)
             .padding(.trailing, 16)
             .frame(maxWidth: .infinity)
-            .frame(height: 56)
+            .frame(height: 52)
             .matchedTransitionSource(id: "nowPlayingCard", in: playerNamespace)
         }
     }
@@ -264,7 +264,7 @@ private struct MiniPlayerProgressRing: View {
                 .stroke(player.dynamicAccentColor, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-        .frame(width: 44, height: 44)
+        .frame(width: 38, height: 38)
         .animation(.easeInOut(duration: 0.4), value: player.dynamicAccentColor)
         .onAppear { updateProgress(player.currentTime) }
         .onReceive(player.timePublisher) { newValue in

@@ -765,7 +765,13 @@ private final class SyncedLyricsState: ObservableObject {
         // Scroll target is the line with the latest start time that has begun. It
         // stays on that line after its end time passes. During forward playback it
         // never moves back; a backward seek or a lower sync offset may move it back.
-        let computed = lines.lastIndex(where: { time >= $0.startTime }) ?? 0
+        let mainLineIndices = lines.indices.filter { !lines[$0].isBackgroundVocal }
+        let computed: Int
+        if let mainTarget = mainLineIndices.last(where: { time >= lines[$0].startTime }) {
+            computed = mainTarget
+        } else {
+            computed = mainLineIndices.first ?? 0
+        }
         let previous = min(max(snapshot.scrollTargetIndex, 0), lines.count - 1)
         let target = allowBackward ? computed : max(previous, computed)
 
@@ -805,6 +811,12 @@ private struct SyncedLyricsTicker: View {
 
 // MARK: - Synced lyric list
 
+/// One main lyric line with its grouped background vocal lines.
+private struct SyncedLyricBlock: Identifiable {
+    let id: Int
+    var lineIndices: [Int]
+}
+
 /// Shared synced lyric list for Now Playing and the full Lyrics view. Only this
 /// view observes the active line state, and each Equatable row receives only the
 /// data it draws, so unchanged rows are skipped when a line or word changes.
@@ -828,27 +840,43 @@ struct SyncedLyricsList: View {
         return min(max(state.snapshot.scrollTargetIndex, 0), lines.count - 1)
     }
 
+    private var lyricBlocks: [SyncedLyricBlock] {
+        var blocks: [SyncedLyricBlock] = []
+        for (index, line) in lines.enumerated() {
+            if line.isBackgroundVocal, !blocks.isEmpty {
+                blocks[blocks.count - 1].lineIndices.append(index)
+            } else {
+                blocks.append(SyncedLyricBlock(id: index, lineIndices: [index]))
+            }
+        }
+        return blocks
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
                 ScrollView {
-                    LazyVStack(spacing: 22) {
+                    LazyVStack(spacing: 18) {
                         Color.clear.frame(height: topSpacerHeight)
-                        ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                            SyncedLyricRow(
-                                lineIndex: index,
-                                line: line,
-                                isLineActive: activeLineIndices.contains(index),
-                                wordSyncEnabled: wordSyncEnabled,
-                                offsetSeconds: offsetSeconds,
-                                clock: clock,
-                                onTap: { target in
-                                    handleTap(target: target, index: index, proxy: proxy)
+                        ForEach(lyricBlocks) { block in
+                            VStack(alignment: .leading, spacing: 3) {
+                                ForEach(block.lineIndices, id: \.self) { index in
+                                    SyncedLyricRow(
+                                        lineIndex: index,
+                                        line: lines[index],
+                                        isLineActive: activeLineIndices.contains(index),
+                                        wordSyncEnabled: wordSyncEnabled,
+                                        offsetSeconds: offsetSeconds,
+                                        clock: clock,
+                                        onTap: { target in
+                                            handleTap(target: target, index: index, proxy: proxy)
+                                        }
+                                    )
+                                    .equatable()
+                                    .animation(.easeOut(duration: 0.25), value: activeLineIndices)
+                                    .id(index)
                                 }
-                            )
-                            .equatable()
-                            .animation(.easeOut(duration: 0.25), value: activeLineIndices)
-                            .id(index)
+                            }
                         }
                         Color.clear.frame(height: bottomSpacerHeight)
                     }
@@ -992,7 +1020,7 @@ private struct SyncedLyricRow: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .opacity(isLineActive ? 1.0 : 0.38)
+        .opacity(isLineActive ? (line.isBackgroundVocal ? 0.75 : 1.0) : 0.38)
         .scaleEffect(isLineActive ? 1.0 : 0.96, anchor: .leading)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -1010,6 +1038,11 @@ private struct SyncedStaticLyricLine: View {
     let line: LyricLine
 
     private var wordGroups: [LyricWord] { line.wordGroups }
+    private var lineFont: Font {
+        line.isBackgroundVocal
+            ? Font.system(size: 16, weight: .semibold, design: .default)
+            : Font.system(size: 26, weight: .bold, design: .default)
+    }
 
     var body: some View {
         Group {
@@ -1019,11 +1052,11 @@ private struct SyncedStaticLyricLine: View {
                         LyricWordView(word: word)
                     }
                 }
-                .font(Font.system(size: 25, weight: .semibold, design: .default))
+                .font(lineFont)
                 .lineSpacing(3)
             } else {
                 Text(line.text.isEmpty ? " " : line.text)
-                    .font(Font.system(size: 25, weight: .semibold, design: .default))
+                    .font(lineFont)
                     .tracking(-0.2)
                     .foregroundStyle(Color.white)
                     .multilineTextAlignment(.leading)
@@ -1042,6 +1075,11 @@ private struct SyncedActiveLyricLine: View {
     let offsetSeconds: Double
 
     private var wordGroups: [LyricWord] { line.wordGroups }
+    private var lineFont: Font {
+        line.isBackgroundVocal
+            ? Font.system(size: 16, weight: .semibold, design: .default)
+            : Font.system(size: 26, weight: .bold, design: .default)
+    }
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !player.isPlaying)) { timeline in
@@ -1051,7 +1089,7 @@ private struct SyncedActiveLyricLine: View {
                     SyncedKaraokeWordView(word: word, time: time)
                 }
             }
-            .font(Font.system(size: 25, weight: .semibold, design: .default))
+            .font(lineFont)
             .lineSpacing(3)
         }
     }

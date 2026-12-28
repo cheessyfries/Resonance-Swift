@@ -5,9 +5,10 @@ import Foundation
 /// One parsed TTML line with the metadata needed for stable ordering:
 /// start time first, then document order, then append order.
 private struct TTMLOrderedLine {
-    let line: LyricLine
+    var line: LyricLine
     let docOrder: Int
     let seq: Int
+    var parentSeq: Int? = nil
 }
 
 extension LyricsParser {
@@ -28,6 +29,29 @@ extension LyricsParser {
     /// become their own timed lines and are never merged into the main line.
     private static func isBackgroundSpan(_ node: TTMLNode) -> Bool {
         node.name == "span" && isBackgroundRole(node)
+    }
+
+    /// True when the whole line is only parenthesized background vocals, such
+    /// as "(What?)" or "(Chicka-chicka)". Words outside the parentheses, as in
+    /// "(Sittin' On) The Dock of the Bay", keep the line as a main vocal.
+    static func isParenthesizedBackgroundVocal(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 2, trimmed.hasPrefix("("), trimmed.hasSuffix(")") else { return false }
+        var depth = 0
+        var sawLyricCharacter = false
+        for ch in trimmed {
+            if ch == "(" {
+                depth += 1
+            } else if ch == ")" {
+                depth -= 1
+                if depth < 0 { return false }
+            } else if depth > 0 {
+                if ch.isLetter || ch.isNumber { sawLyricCharacter = true }
+            } else if !ch.isWhitespace {
+                return false
+            }
+        }
+        return depth == 0 && sawLyricCharacter
     }
 
     /// Exact trailing-space rule for raw <span> text:
@@ -163,6 +187,38 @@ extension LyricsParser {
         return result
     }
 
+    /// Places each background vocal line directly after its preceding main line.
+    /// Background lines keep their own timing so concurrent highlighting still works.
+    private static func groupedBackgroundVocalLines(_ items: [TTMLOrderedLine]) -> [LyricLine] {
+        let mains = items.filter { !$0.line.isBackgroundVocal }
+        guard !mains.isEmpty else { return items.map(\.line) }
+        let mainSeqs = Set(mains.map(\.seq))
+        var childrenByParent: [Int: [TTMLOrderedLine]] = [:]
+        var orphans: [TTMLOrderedLine] = []
+        for item in items where item.line.isBackgroundVocal {
+            if let parent = item.parentSeq, mainSeqs.contains(parent) {
+                childrenByParent[parent, default: []].append(item)
+            } else {
+                orphans.append(item)
+            }
+        }
+        for item in orphans {
+            let target = mains.last(where: { $0.line.startTime <= item.line.startTime }) ?? mains[0]
+            childrenByParent[target.seq, default: []].append(item)
+        }
+        var result: [LyricLine] = []
+        for main in mains {
+            result.append(main.line)
+            let children = (childrenByParent[main.seq] ?? []).sorted { lhs, rhs in
+                if lhs.line.startTime != rhs.line.startTime { return lhs.line.startTime < rhs.line.startTime }
+                if lhs.docOrder != rhs.docOrder { return lhs.docOrder < rhs.docOrder }
+                return lhs.seq < rhs.seq
+            }
+            result.append(contentsOf: children.map(\.line))
+        }
+        return result
+    }
+
     private static func preparedXML(_ ttmlText: String) -> String {
         var s = ttmlText.replacingOccurrences(of: "\u{FEFF}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
         s = regexReplace(#"&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[0-9a-fA-F]+);)"#, in: s, with: "&amp;", options: [.caseInsensitive])
@@ -254,6 +310,7 @@ extension LyricsParser {
         var plainLines: [String] = []
         var prevDiv: TTMLNode?
         var seqCursorSec = 0.0
+        var lastMainSeq: Int? = nil
 
         for p in paragraphs {
             let paragraphLines = splitParagraphLines(p.children).filter { hasAnyText($0) }
@@ -323,6 +380,8 @@ extension LyricsParser {
                     }()
 
                     if let start = lineStartSec, start.isFinite {
+                        let flaggedBackground = isBackground || isParenthesizedBackgroundVocal(text)
+                        let currentSeq = lineSeq
                         orderedLines.append(TTMLOrderedLine(
                             line: LyricLine(
                                 text: text,
@@ -330,11 +389,13 @@ extension LyricsParser {
                                 endTime: resolvedEndSec,
                                 words: words.isEmpty ? nil : words,
                                 stanzaBreakBefore: stanzaBreakBefore && lineIndex == 0,
-                                isBackground: isBackground
+                                isBackgroundVocal: flaggedBackground
                             ),
                             docOrder: pDocOrder,
-                            seq: lineSeq
+                            seq: currentSeq,
+                            parentSeq: flaggedBackground ? lastMainSeq : nil
                         ))
+                        if !flaggedBackground { lastMainSeq = currentSeq }
                         lineSeq += 1
                     }
                 }
@@ -376,10 +437,11 @@ extension LyricsParser {
                                 endTime: bgFinalEnd,
                                 words: bgWords.isEmpty ? nil : bgWords,
                                 stanzaBreakBefore: false,
-                                isBackground: true
+                                isBackgroundVocal: true
                             ),
                             docOrder: nodePositions[ObjectIdentifier(bg)] ?? pDocOrder,
-                            seq: lineSeq
+                            seq: lineSeq,
+                            parentSeq: lastMainSeq
                         ))
                         lineSeq += 1
                     }
@@ -396,11 +458,15 @@ extension LyricsParser {
                 let text = extractText(sp)
                 if !text.isEmpty { plainLines.append(text) }
                 if let begin = sBegin, begin.isFinite, !text.isEmpty {
+                    let flaggedBackground = isBackgroundRole(sp) || isParenthesizedBackgroundVocal(text)
+                    let currentSeq = lineSeq
                     orderedLines.append(TTMLOrderedLine(
-                        line: LyricLine(text: text, startTime: begin, endTime: sEnd, words: nil, isBackground: isBackgroundRole(sp)),
+                        line: LyricLine(text: text, startTime: begin, endTime: sEnd, words: nil, isBackgroundVocal: flaggedBackground),
                         docOrder: nodePositions[ObjectIdentifier(sp)] ?? 0,
-                        seq: lineSeq
+                        seq: currentSeq,
+                        parentSeq: flaggedBackground ? lastMainSeq : nil
                     ))
+                    if !flaggedBackground { lastMainSeq = currentSeq }
                     lineSeq += 1
                 }
             }
@@ -418,25 +484,26 @@ extension LyricsParser {
         }
 
         // Order by start time. Lines that start together stay in document order.
-        var syncedLyrics = orderedLines.sorted { lhs, rhs in
+        let sortedItems = orderedLines.sorted { lhs, rhs in
             if lhs.line.startTime != rhs.line.startTime {
                 return lhs.line.startTime < rhs.line.startTime
             }
             if lhs.docOrder != rhs.docOrder { return lhs.docOrder < rhs.docOrder }
             return lhs.seq < rhs.seq
-        }.map(\.line)
+        }
+        var sortedLyrics = sortedItems.map(\.line)
 
-        for i in 0..<syncedLyrics.count {
-            let line = syncedLyrics[i]
+        for i in 0..<sortedLyrics.count {
+            let line = sortedLyrics[i]
             // Keep explicit end times as written, even when the next line starts earlier.
             if let e = line.endTime, e.isFinite, e > line.startTime { continue }
             // Missing or invalid end: use the next strictly later start, but never
             // cut the line before its own latest word end.
             var nextStart: Double?
             var j = i + 1
-            while j < syncedLyrics.count {
-                if syncedLyrics[j].startTime > line.startTime {
-                    nextStart = syncedLyrics[j].startTime
+            while j < sortedLyrics.count {
+                if sortedLyrics[j].startTime > line.startTime {
+                    nextStart = sortedLyrics[j].startTime
                     break
                 }
                 j += 1
@@ -446,9 +513,15 @@ extension LyricsParser {
                 fallbackEnd = Swift.max(fallbackEnd ?? latestWordEnd, latestWordEnd)
             }
             if let fallbackEnd, fallbackEnd > line.startTime {
-                syncedLyrics[i].endTime = fallbackEnd
+                sortedLyrics[i].endTime = fallbackEnd
             }
         }
+
+        var timedItems = sortedItems
+        for i in timedItems.indices where i < sortedLyrics.count {
+            timedItems[i].line = sortedLyrics[i]
+        }
+        let syncedLyrics = groupedBackgroundVocalLines(timedItems)
 
         return (syncedLyrics, plainLines.joined(separator: "\n"))
     }
@@ -605,7 +678,7 @@ extension LyricsParser {
                 if end == nil, let b = begin, let d = dur { end = b + d }
                 guard let start = begin, start.isFinite else { continue }
                 plainLines.append(text)
-                syncedLyrics.append(LyricLine(text: text, startTime: start, endTime: end, words: nil, isBackground: true))
+                syncedLyrics.append(LyricLine(text: text, startTime: start, endTime: end, words: nil, isBackgroundVocal: true))
             }
         }
 
@@ -694,7 +767,7 @@ extension LyricsParser {
                         startTime: start,
                         endTime: lineEnd,
                         words: syllables.isEmpty ? nil : syllables,
-                        isBackground: isBackground
+                        isBackgroundVocal: isBackground || isParenthesizedBackgroundVocal(text)
                     ))
                 }
             }

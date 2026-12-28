@@ -102,7 +102,7 @@ extension OnlineLyricsAPI {
 
         async let paxTask = queryPaxsenixTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
         async let blTask = queryBetterLyricsTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
-        async let monochromeTask = queryMonochromeLyrics(cleanTitle: cleanTitle, cleanArtist: cleanArtist, album: album, durationSec: durationSec, isManualQuery: isManualQuery, failureTracker: failureTracker)
+        async let monochromeTask = queryMonochromeLyrics(cleanTitle: cleanTitle, cleanArtist: cleanArtist, album: album, durationSec: durationSec, displayTitle: title, isManualQuery: isManualQuery, failureTracker: failureTracker)
         async let lrclibTask = queryLrclibBackup(cleanTitle: cleanTitle, cleanArtist: cleanArtist, durationSec: durationSec, customQuery: customQuery, failureTracker: failureTracker)
         let (paxCandidates, blCandidates, monochromeCandidates, lrclibCandidates) = await (paxTask, blTask, monochromeTask, lrclibTask)
 
@@ -228,6 +228,16 @@ extension OnlineLyricsAPI {
                 textToParse = cached.lyricsText
                 fromCache = true
             }
+        }
+
+        if textToParse == nil, candidate.source == .monochrome {
+            textToParse = await fetchMonochromeTtmlXml(
+                candidate: candidate,
+                trackTitle: trackTitle,
+                trackArtist: trackArtist,
+                trackDuration: trackDuration
+            )
+            fromCache = false
         }
 
         guard let text = textToParse, !text.isEmpty else {

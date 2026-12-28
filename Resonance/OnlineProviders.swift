@@ -434,6 +434,11 @@ enum OnlineLyricsAPI {
         "https://lyricsplus.binimum.org",
         "https://lyricsplus.prjktla.my.id"
     ]
+    /// Raw Apple TTML first, then the v2 lyrics payload as a fallback.
+    static let monochromeLyricsPaths = [
+        "/v1/ttml/get",
+        "/v2/lyrics/get"
+    ]
     static let monochromeTTMLPath = "/v1/ttml/get"
     static let monochromeTTMLSource = "apple"
 
@@ -668,12 +673,25 @@ enum OnlineLyricsAPI {
         artist: String,
         durationSec: Double
     ) -> MonochromeCatalogTrack? {
-        let targetTitle = monochromeNormalized(title)
-        let targetArtist = monochromeNormalized(artist)
-        guard !targetTitle.isEmpty, !targetArtist.isEmpty else { return nil }
-        let matches = tracks.filter { track in
-            guard monochromeNormalized(track.title) == targetTitle else { return false }
-            return track.artists.contains { monochromeNormalized($0) == targetArtist }
+        let rawTargetTitle = monochromeNormalized(title)
+        let rawTargetArtist = monochromeNormalized(artist)
+        let cleanTargetTitle = monochromeNormalized(LyricsText.cleanTrackTitle(title))
+        let cleanTargetArtist = monochromeNormalized(LyricsText.cleanArtistName(artist))
+        guard !cleanTargetTitle.isEmpty, !cleanTargetArtist.isEmpty else { return nil }
+        let exact = tracks.filter { track in
+            guard monochromeNormalized(track.title) == rawTargetTitle else { return false }
+            return track.artists.contains { monochromeNormalized($0) == rawTargetArtist }
+        }
+        let matches: [MonochromeCatalogTrack]
+        if !exact.isEmpty {
+            matches = exact
+        } else {
+            matches = tracks.filter { track in
+                guard monochromeNormalized(LyricsText.cleanTrackTitle(track.title)) == cleanTargetTitle else { return false }
+                return track.artists.contains {
+                    monochromeNormalized(LyricsText.cleanArtistName($0)) == cleanTargetArtist
+                }
+            }
         }
         guard !matches.isEmpty else { return nil }
         guard durationSec.isFinite, durationSec > 0 else { return matches.first }
@@ -689,24 +707,14 @@ enum OnlineLyricsAPI {
         return best
     }
 
+    /// Builds the Monochrome search card as soon as the catalog track matches.
+    /// The raw TTML is fetched and parsed only when the user taps the card.
     private static func monochromeCandidate(
-        ttml: String,
         catalog: MonochromeCatalogTrack,
+        displayTitle: String,
         targetDurationSec: Double,
         isManualQuery: Bool
-    ) -> OnlineCandidate? {
-        let trimmed = ttml.trimmingCharacters(in: .whitespacesAndNewlines)
-        let lower = trimmed.lowercased()
-        guard !trimmed.isEmpty, (lower.hasPrefix("<?xml") || lower.contains("<tt")) else { return nil }
-        let lyricsDuration: Double? = {
-            if let catalogDuration = catalog.durationSec, catalogDuration > 0 { return catalogDuration }
-            return targetDurationSec > 0 ? targetDurationSec : nil
-        }()
-        let parsed = LyricsParser.detectAndParseLyrics(trimmed, audioDurationSec: lyricsDuration)
-        guard let synced = parsed.syncedLyrics, !synced.isEmpty else { return nil }
-
-        let hasSpanWords = regexGroups(#"<span\b[^>]*\bbegin\s*="#, in: trimmed, options: [.caseInsensitive]).first != nil
-        let hasWordSync = hasSpanWords || synced.contains { !($0.words ?? []).isEmpty }
+    ) -> OnlineCandidate {
         let candidateDuration = catalog.durationSec ?? (targetDurationSec > 0 ? targetDurationSec : nil)
         let durationDiff: Double? = {
             guard let catalogDuration = catalog.durationSec, targetDurationSec > 0 else { return nil }
@@ -724,13 +732,14 @@ enum OnlineLyricsAPI {
         let slug = String(slugRaw.trimmingCharacters(in: CharacterSet(charactersIn: "-")).prefix(48))
         let durationTag = candidateDuration.map { "\(Int($0.rounded()))-" } ?? ""
         let rawFile = "monochrome-\(durationTag)\(hashTag)-\(slug.isEmpty ? "lyrics" : slug).ttml"
+        let shownTitle = displayTitle.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return OnlineCandidate(
             id: "monochrome:\(rawFile)",
             source: .monochrome,
             platformId: nil,
             rawLyricFile: rawFile,
-            title: catalog.title,
+            title: shownTitle.isEmpty ? catalog.title : shownTitle,
             artists: [catalog.primaryArtist],
             album: catalog.album,
             duration: candidateDuration,
@@ -738,27 +747,27 @@ enum OnlineLyricsAPI {
             matchType: isManualQuery ? "query" : "title+artist",
             isExplicit: false,
             trackExplicitness: nil,
-            hasWordSync: hasWordSync,
+            hasWordSync: true,
             isSynced: true,
-            score: hasWordSync ? 600 : 450,
-            inlineTtml: trimmed,
+            score: 600,
+            inlineTtml: nil,
             inlineLrcOrPlain: nil,
             ttmlBadge: "Apple / TTML"
         )
     }
 
-    /// Resolves the exact catalog track on Monochrome, then requests its raw
-    /// Apple Music TTML from LyricsPlus. A result is returned only when both
-    /// title and artist match and the response is valid TTML.
+    /// Resolves the exact catalog track on Monochrome. A result card is returned
+    /// whenever both title and artist match, without a pre-flight TTML download.
     static func queryMonochromeLyrics(
         cleanTitle: String,
         cleanArtist: String,
         album: String?,
         durationSec: Double,
+        displayTitle: String? = nil,
         isManualQuery: Bool,
         failureTracker: OnlineFailureTracker? = nil
     ) async -> [OnlineCandidate] {
-        let titleValue = cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let titleValue = LyricsText.cleanTrackTitle(cleanTitle).trimmingCharacters(in: .whitespacesAndNewlines)
         let artistValue = cleanArtist.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !titleValue.isEmpty, !artistValue.isEmpty else {
             failureTracker?.fail("Monochrome")
@@ -793,39 +802,49 @@ enum OnlineLyricsAPI {
             }
             return []
         }
-
-        var rawTtml: String?
-        for base in monochromeTTMLBaseURLs {
-            guard let url = monochromeLyricsURL(
-                base: base,
-                title: catalog.title,
-                artist: catalog.primaryArtist,
-                album: catalog.album,
-                durationSec: catalog.durationSec ?? durationSec
-            ) else { continue }
-            guard let res = try? await get(url), res.ok, !res.text.isEmpty else { continue }
-            sawOKResponse = true
-            if let xml = extractMonochromeTtmlXml(res.text, res.json) {
-                rawTtml = xml
-                break
-            }
-        }
-        guard let ttml = rawTtml,
-              let candidate = monochromeCandidate(
-                  ttml: ttml,
-                  catalog: catalog,
-                  targetDurationSec: durationSec,
-                  isManualQuery: isManualQuery
-              ) else {
-            if sawOKResponse {
-                failureTracker?.succeed("Monochrome")
-            } else {
-                failureTracker?.fail("Monochrome")
-            }
-            return []
-        }
         failureTracker?.succeed("Monochrome")
-        return [candidate]
+        return [monochromeCandidate(
+            catalog: catalog,
+            displayTitle: displayTitle ?? catalog.title,
+            targetDurationSec: durationSec,
+            isManualQuery: isManualQuery
+        )]
+    }
+
+    /// Fetches the raw Apple TTML for a matched Monochrome card on tap.
+    /// Uses cleaned title, artist, album and duration in seconds.
+    static func fetchMonochromeTtmlXml(
+        candidate: OnlineCandidate,
+        trackTitle: String,
+        trackArtist: String,
+        trackDuration: Double?
+    ) async -> String? {
+        let titleSource = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? trackTitle : candidate.title
+        let artistSource = candidate.artists.first ?? trackArtist
+        let titleValue = LyricsText.cleanTrackTitle(titleSource)
+        let artistValue = LyricsText.cleanArtistName(artistSource)
+        let albumValue = candidate.album?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let durationValue = candidate.duration ?? trackDuration ?? 0
+        for base in monochromeTTMLBaseURLs {
+            for path in monochromeLyricsPaths {
+                guard let url = monochromeLyricsURL(
+                    base: base,
+                    path: path,
+                    title: titleValue,
+                    artist: artistValue,
+                    album: albumValue,
+                    durationSec: durationValue
+                ) else { continue }
+                guard let res = try? await get(url), res.ok, !res.text.isEmpty else { continue }
+                if let xml = extractMonochromeTtmlXml(res.text, res.json) {
+                    return xml
+                }
+                if let payload = LyricsParser.parseMonochromeLyricsResponse(res.text, res.json), !payload.ttml.isEmpty {
+                    return payload.ttml
+                }
+            }
+        }
+        return nil
     }
 
     // MARK: LRCLIB

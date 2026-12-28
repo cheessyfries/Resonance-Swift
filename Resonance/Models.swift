@@ -129,7 +129,7 @@ struct LyricLine: Hashable {
     var endTime: Double?
     var words: [LyricSyllable]?
     var stanzaBreakBefore: Bool = false
-    var isBackground: Bool = false
+    var isBackgroundVocal: Bool = false
 }
 
 extension LyricLine {
