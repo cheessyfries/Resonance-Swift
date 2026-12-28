@@ -38,6 +38,7 @@ struct NowPlayingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.ignoresSafeArea())
+        .animation(.easeInOut(duration: 0.4), value: player.dynamicAccentColor)
         .simultaneousGesture(leadingEdgeSwipeGesture)
         .sheet(isPresented: $isShowingLyricsFilePicker) {
             LyricsDocumentPicker(
@@ -604,7 +605,7 @@ struct NowPlayingView: View {
                 Text(formatOffset(model.lyricsOffsetMs))
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .monospacedDigit()
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(player.dynamicAccentColor)
                     .frame(minWidth: 48)
                     .padding(.vertical, 5)
                     .background(Capsule().fill(Color.white.opacity(0.08)))
@@ -699,14 +700,14 @@ struct NowPlayingView: View {
         } label: {
             Image(systemName: "slider.vertical.3")
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(model.isEQActive ? Color.accentColor : Color.white.opacity(0.8))
+                .foregroundStyle(model.isEQActive ? player.dynamicAccentColor : Color.white.opacity(0.8))
                 .frame(width: 38, height: 38)
                 .background(
-                    Circle().fill(model.isEQActive ? Color.accentColor.opacity(0.18) : Color.white.opacity(0.07))
+                    Circle().fill(model.isEQActive ? player.dynamicAccentColor.opacity(0.18) : Color.white.opacity(0.07))
                 )
                 .overlay(
                     Circle().strokeBorder(
-                        model.isEQActive ? Color.accentColor.opacity(0.35) : Color.clear,
+                        model.isEQActive ? player.dynamicAccentColor.opacity(0.35) : Color.clear,
                         lineWidth: 1
                     )
                 )
@@ -764,7 +765,7 @@ struct NowPlayingView: View {
         } label: {
             Image(systemName: "shuffle")
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(player.shuffle ? Color.accentColor : Color.white.opacity(0.65))
+                .foregroundStyle(player.shuffle ? player.dynamicAccentColor : Color.white.opacity(0.65))
                 .frame(width: 40, height: 40)
         }
         .buttonStyle(.plain)
@@ -790,9 +791,9 @@ struct NowPlayingView: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(Color.white)
+                    .fill(player.dynamicAccentColor)
                     .frame(width: 68, height: 68)
-                    .shadow(color: Color.white.opacity(0.25), radius: 16, y: 4)
+                    .shadow(color: player.dynamicAccentColor.opacity(0.3), radius: 16, y: 4)
                 Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
                     .font(.system(size: 26, weight: .bold))
                     .foregroundStyle(.black)
@@ -824,13 +825,13 @@ struct NowPlayingView: View {
         } label: {
             Image(systemName: "text.quote")
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(isShowingLyrics ? Color.white : Color.white.opacity(0.8))
+                .foregroundStyle(isShowingLyrics ? player.dynamicAccentColor : Color.white.opacity(0.8))
                 .frame(width: 40, height: 40)
                 .background(
-                    Capsule().fill(isShowingLyrics ? Color.white.opacity(0.16) : Color.clear)
+                    Capsule().fill(isShowingLyrics ? player.dynamicAccentColor.opacity(0.18) : Color.clear)
                 )
                 .overlay(
-                    Capsule().strokeBorder(isShowingLyrics ? Color.white.opacity(0.28) : Color.clear, lineWidth: 1)
+                    Capsule().strokeBorder(isShowingLyrics ? player.dynamicAccentColor.opacity(0.35) : Color.clear, lineWidth: 1)
                 )
         }
         .buttonStyle(.plain)
@@ -871,9 +872,9 @@ struct NowPlayingView: View {
         let rate = player.playbackRate
         let isDefaultRate = abs(rate - 1.0) < 0.001
         let rateText: String = formatPlaybackRate(rate)
-        let foreground: Color = isDefaultRate ? Color.white.opacity(0.82) : Color.accentColor
-        let fillColor: Color = isDefaultRate ? Color.white.opacity(0.07) : Color.accentColor.opacity(0.18)
-        let borderColor: Color = isDefaultRate ? Color.white.opacity(0.10) : Color.accentColor.opacity(0.35)
+        let foreground: Color = isDefaultRate ? Color.white.opacity(0.82) : player.dynamicAccentColor
+        let fillColor: Color = isDefaultRate ? Color.white.opacity(0.07) : player.dynamicAccentColor.opacity(0.18)
+        let borderColor: Color = isDefaultRate ? Color.white.opacity(0.10) : player.dynamicAccentColor.opacity(0.35)
         return Button {
             isShowingPlaybackSpeed = true
         } label: {
@@ -1624,10 +1625,10 @@ private struct PlaybackSpeedSheet: View {
                         Text(formatPlaybackRate(player.playbackRate))
                             .font(.system(size: 12, weight: .bold, design: .monospaced))
                             .monospacedDigit()
-                            .foregroundStyle(Color.accentColor)
+                            .foregroundStyle(player.dynamicAccentColor)
                     }
                     Slider(value: rateBinding, in: 0.5...2.0, step: 0.05)
-                        .tint(.white)
+                        .tint(player.dynamicAccentColor)
                         .accessibilityLabel("Fine tune playback speed")
                         .accessibilityValue(formatPlaybackRate(player.playbackRate))
                     HStack {

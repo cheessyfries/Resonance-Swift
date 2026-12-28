@@ -61,7 +61,6 @@ struct RootView: View {
                 .tabBarMinimizeBehavior(.onScrollDown)
                 .tabViewBottomAccessory(isEnabled: showsMiniPlayer) {
                     MiniPlayerPill(playerNamespace: playerNamespace)
-                        .padding(.horizontal, 16)
                 }
         } else if #available(iOS 26.0, *) {
             tabs
@@ -69,7 +68,6 @@ struct RootView: View {
                 .tabViewBottomAccessory {
                     if showsMiniPlayer {
                         MiniPlayerPill(playerNamespace: playerNamespace)
-                            .padding(.horizontal, 16)
                     }
                 }
         } else {
@@ -89,6 +87,8 @@ struct RootView: View {
                 tabContent { SettingsView() }
             }
         }
+        .tint(player.dynamicAccentColor)
+        .animation(.easeInOut(duration: 0.4), value: player.dynamicAccentColor)
     }
 
     @ViewBuilder
@@ -174,14 +174,14 @@ struct MiniPlayerPill: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel("Open Now Playing for \(track.title)")
 
-                HStack(spacing: 18) {
+                HStack(spacing: 16) {
                     Button {
                         player.togglePlay()
                     } label: {
                         Image(systemName: player.isPlaying ? "pause.fill" : "play.fill")
-                            .font(.system(size: 18, weight: .bold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 28, height: 44)
+                            .frame(width: 36, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -190,10 +190,10 @@ struct MiniPlayerPill: View {
                     Button {
                         player.next()
                     } label: {
-                        Image(systemName: "forward.end.fill")
-                            .font(.system(size: 18, weight: .bold))
+                        Image(systemName: "forward.fill")
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundStyle(.white)
-                            .frame(width: 28, height: 44)
+                            .frame(width: 36, height: 44)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -205,7 +205,6 @@ struct MiniPlayerPill: View {
             .padding(.trailing, 16)
             .frame(maxWidth: .infinity)
             .frame(height: 56)
-            .clipShape(Capsule())
             .matchedTransitionSource(id: "nowPlayingCard", in: playerNamespace)
         }
     }
@@ -262,10 +261,11 @@ private struct MiniPlayerProgressRing: View {
             Circle()
                 .inset(by: 1.1)
                 .trim(from: 0, to: progress)
-                .stroke(Color.white, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
+                .stroke(player.dynamicAccentColor, style: StrokeStyle(lineWidth: 2.2, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
         .frame(width: 44, height: 44)
+        .animation(.easeInOut(duration: 0.4), value: player.dynamicAccentColor)
         .onAppear { updateProgress(player.currentTime) }
         .onReceive(player.timePublisher) { newValue in
             updateProgress(newValue)

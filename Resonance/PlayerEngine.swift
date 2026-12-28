@@ -3,6 +3,7 @@ import CoreFoundation
 import AVFoundation
 import MediaPlayer
 import UIKit
+import SwiftUI
 import Combine
 import QuartzCore
 import Darwin
@@ -13,9 +14,14 @@ import Darwin
 final class PlayerEngine: NSObject, ObservableObject {
     @Published var currentTrackId: String? {
         didSet {
-            if oldValue != currentTrackId { publishSharedPlaybackState() }
+            if oldValue != currentTrackId {
+                publishSharedPlaybackState()
+                refreshDynamicAccentColor()
+            }
         }
     }
+    /// Accent color taken from the current artwork. Defaults to the system accent.
+    @Published var dynamicAccentColor: Color = .accentColor
     @Published var isPlaying = false {
         didSet {
             if oldValue != isPlaying { publishSharedPlaybackState() }
@@ -111,6 +117,8 @@ final class PlayerEngine: NSObject, ObservableObject {
     private var nowPlayingTrackId: String?
     private var resolvedArtwork: [String: UIImage] = [:]
     private var artworkLoadTask: Task<Void, Never>?
+    private let accentExtractionQueue = DispatchQueue(label: "com.cheessyfries.resonance.artwork-accent", qos: .userInitiated)
+    private var accentExtractionGeneration: UInt64 = 0
     private var widgetCommandTimer: Timer?
     private var sharedArtworkTrackId: String?
     private var sharedArtworkData: Data?
@@ -557,6 +565,42 @@ final class PlayerEngine: NSObject, ObservableObject {
             guard let self, self.currentTrackId == trackId else { return }
             self.applyArtwork(resolved)
             self.publishSharedPlaybackState()
+            self.refreshDynamicAccentColor()
+        }
+    }
+
+    /// Extracts a readable accent color from the current track's artwork off the main
+    /// thread. Stale work is dropped when the track changes or playback is cleared.
+    private func refreshDynamicAccentColor() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.refreshDynamicAccentColor() }
+            return
+        }
+        accentExtractionGeneration &+= 1
+        let generation = accentExtractionGeneration
+        guard let track = track(withId: currentTrackId) else {
+            dynamicAccentColor = .accentColor
+            return
+        }
+        let trackId = track.id
+        let artworkName = track.artworkName
+        let resolved = resolvedArtwork[trackId]
+        let resolvedImage: UIImage? = (resolved === PlayerEngine.placeholderArtwork) ? nil : resolved
+        accentExtractionQueue.async { [weak self] in
+            var sourceImage: UIImage?
+            if let artworkName, !artworkName.isEmpty {
+                sourceImage = LibraryStore.shared.artworkThumbnail(named: artworkName, maxPixelSize: 64)
+            }
+            if sourceImage == nil, let resolvedImage {
+                sourceImage = resolvedImage
+            }
+            let extracted = sourceImage.flatMap { ArtworkColorExtractor.accentColor(from: $0) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self,
+                      self.accentExtractionGeneration == generation,
+                      self.currentTrackId == trackId else { return }
+                self.dynamicAccentColor = extracted.map { Color(uiColor: $0) } ?? Color.accentColor
+            }
         }
     }
 

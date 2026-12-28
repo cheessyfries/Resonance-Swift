@@ -424,15 +424,18 @@ enum OnlineLyricsAPI {
         return nil
     }
 
-    // MARK: Monochrome (LyricsPlus)
+    // MARK: Monochrome (exact catalog match + Apple TTML)
 
-    static let monochromeBaseURLs = [
+    static let monochromeSearchBaseURLs = [
+        "https://api.monochrome.tf/search/",
+        "https://triton.squid.wtf/search/"
+    ]
+    static let monochromeTTMLBaseURLs = [
         "https://lyricsplus.binimum.org",
         "https://lyricsplus.prjktla.my.id"
     ]
     static let monochromeTTMLPath = "/v1/ttml/get"
-    static let monochromeFallbackPath = "/v2/lyrics/get"
-    static let monochromeSourceList = "apple,lyricsplus"
+    static let monochromeTTMLSource = "apple"
 
     /// Percent-encodes one query value. Spaces become %20, and & and + are escaped.
     static func encodeMonochromeQueryValue(_ value: String) -> String {
@@ -441,7 +444,17 @@ enum OnlineLyricsAPI {
         return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
-    static func monochromeLyricsURL(base: String, path: String, title: String, artist: String, album: String?, durationSec: Double) -> URL? {
+    private static func monochromeDurationValue(_ seconds: Double) -> String {
+        let millis = Int((seconds * 1000).rounded())
+        let whole = millis / 1000
+        let fraction = millis % 1000
+        if fraction == 0 { return String(whole) }
+        var fractionText = String(format: "%03d", fraction)
+        while fractionText.hasSuffix("0") { fractionText.removeLast() }
+        return "\(whole).\(fractionText)"
+    }
+
+    static func monochromeLyricsURL(base: String, path: String = monochromeTTMLPath, title: String, artist: String, album: String?, durationSec: Double) -> URL? {
         let titleValue = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let artistValue = artist.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !titleValue.isEmpty || !artistValue.isEmpty else { return nil }
@@ -454,9 +467,9 @@ enum OnlineLyricsAPI {
             parts.append("album=\(encodeMonochromeQueryValue(albumValue))")
         }
         if durationSec.isFinite && durationSec > 0 {
-            parts.append("duration=\(Int(durationSec.rounded()))")
+            parts.append("duration=\(encodeMonochromeQueryValue(monochromeDurationValue(durationSec)))")
         }
-        parts.append("source=\(encodeMonochromeQueryValue(monochromeSourceList))")
+        parts.append("source=\(encodeMonochromeQueryValue(monochromeTTMLSource))")
         return URL(string: "\(base)\(path)?\(parts.joined(separator: "&"))")
     }
 
@@ -508,44 +521,199 @@ enum OnlineLyricsAPI {
         return nil
     }
 
-    private static func monochromeCandidate(
-        response res: HTTPTextResponse,
-        cleanTitle: String,
-        cleanArtist: String,
-        album: String?,
-        durationSec: Double,
-        isManualQuery: Bool
-    ) -> OnlineCandidate? {
-        let ttml: String
-        var payload: MonochromeLyricsPayload?
-        if let xml = extractMonochromeTtmlXml(res.text, res.json) {
-            ttml = xml
-        } else if let parsedPayload = LyricsParser.parseMonochromeLyricsResponse(res.text, res.json) {
-            ttml = parsedPayload.ttml
-            payload = parsedPayload
-        } else {
+    private struct MonochromeCatalogTrack {
+        let title: String
+        let artists: [String]
+        let primaryArtist: String
+        let album: String?
+        let durationSec: Double?
+    }
+
+    private static func monochromeTrimmedString(_ value: Any?) -> String? {
+        guard let string = value as? String else { return nil }
+        let trimmed = string.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    private static func monochromeString(in dictionary: [String: Any], keys: [String]) -> String? {
+        for key in keys {
+            if let value = monochromeTrimmedString(dictionary[key]) { return value }
+        }
+        return nil
+    }
+
+    private static func monochromeNames(from value: Any?) -> [String] {
+        if let direct = monochromeTrimmedString(value) { return [direct] }
+        if let dictionary = value as? [String: Any] {
+            if let name = monochromeString(in: dictionary, keys: ["name", "displayName", "display_name", "title", "artistName", "artist_name"]) {
+                return [name]
+            }
+            return []
+        }
+        if let array = value as? [Any] {
+            var names: [String] = []
+            for item in array {
+                for name in monochromeNames(from: item) where !names.contains(name) {
+                    names.append(name)
+                }
+            }
+            return names
+        }
+        return []
+    }
+
+    private static func monochromeArtists(from dictionary: [String: Any]) -> [String] {
+        let keys = ["artists", "artist", "artistNames", "artist_names", "artistName", "artist_name", "performer", "performers", "primaryArtist", "primary_artist", "singer"]
+        for key in keys {
+            if let value = dictionary[key] {
+                let names = monochromeNames(from: value)
+                if !names.isEmpty { return names }
+            }
+        }
+        return []
+    }
+
+    private static func monochromeAlbum(from dictionary: [String: Any]) -> String? {
+        let keys = ["album", "albumName", "album_name", "release", "collectionName", "collection_name", "releaseTitle", "release_title"]
+        for key in keys {
+            guard let value = dictionary[key] else { continue }
+            if let direct = monochromeTrimmedString(value) { return direct }
+            if let albumDictionary = value as? [String: Any],
+               let title = monochromeString(in: albumDictionary, keys: ["title", "name", "displayName", "display_name"]) {
+                return title
+            }
+        }
+        return nil
+    }
+
+    private static func monochromeNumericValue(_ value: Any?) -> Double? {
+        if let number = value as? NSNumber { return number.doubleValue }
+        guard let raw = monochromeTrimmedString(value) else { return nil }
+        if let clock = LyricsParser.parseMonochromeDuration(raw) { return clock }
+        return Double(raw.replacingOccurrences(of: ",", with: "."))
+    }
+
+    private static func monochromeDurationSec(from dictionary: [String: Any]) -> Double? {
+        let millisecondKeys = ["durationMs", "duration_ms", "durationMillis", "duration_millis", "trackTimeMillis", "track_time_millis"]
+        for key in millisecondKeys {
+            if let raw = monochromeNumericValue(dictionary[key]), raw.isFinite, raw > 0 {
+                return raw / 1000.0
+            }
+        }
+        let secondKeys = ["duration", "durationSeconds", "duration_seconds", "durationSec", "duration_sec", "trackDuration", "track_duration", "length"]
+        for key in secondKeys {
+            if let raw = monochromeNumericValue(dictionary[key]), raw.isFinite, raw > 0 {
+                return raw
+            }
+        }
+        return nil
+    }
+
+    private static func monochromeTrack(from dictionary: [String: Any]) -> MonochromeCatalogTrack? {
+        guard let title = monochromeString(in: dictionary, keys: ["title", "trackTitle", "track_title", "trackName", "track_name", "songTitle", "song_title", "name"]) else {
             return nil
         }
-        guard !ttml.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-        let parsed = LyricsParser.detectAndParseLyrics(ttml, audioDurationSec: durationSec > 0 ? durationSec : nil)
+        let artists = monochromeArtists(from: dictionary)
+        guard let primaryArtist = artists.first else { return nil }
+        return MonochromeCatalogTrack(
+            title: title,
+            artists: artists,
+            primaryArtist: primaryArtist,
+            album: monochromeAlbum(from: dictionary),
+            durationSec: monochromeDurationSec(from: dictionary)
+        )
+    }
+
+    private static func monochromeCatalogTracks(from json: Any?) -> [MonochromeCatalogTrack] {
+        guard let json else { return [] }
+        var tracks: [MonochromeCatalogTrack] = []
+        func walk(_ node: Any, depth: Int) {
+            guard depth < 12 else { return }
+            if let dictionary = node as? [String: Any] {
+                if let track = monochromeTrack(from: dictionary) {
+                    tracks.append(track)
+                    return
+                }
+                for (_, value) in dictionary {
+                    if value is [Any] || value is [String: Any] {
+                        walk(value, depth: depth + 1)
+                    }
+                }
+            } else if let array = node as? [Any] {
+                for item in array {
+                    if let dictionary = item as? [String: Any], let track = monochromeTrack(from: dictionary) {
+                        tracks.append(track)
+                    } else if item is [Any] || item is [String: Any] {
+                        walk(item, depth: depth + 1)
+                    }
+                }
+            }
+        }
+        walk(json, depth: 0)
+        return tracks
+    }
+
+    private static func monochromeNormalized(_ value: String) -> String {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func monochromeDurationDiff(_ catalogDuration: Double?, _ targetDuration: Double) -> Double {
+        guard let catalogDuration, catalogDuration.isFinite, catalogDuration > 0 else { return .greatestFiniteMagnitude }
+        return abs(catalogDuration - targetDuration)
+    }
+
+    private static func monochromeBestMatch(
+        in tracks: [MonochromeCatalogTrack],
+        title: String,
+        artist: String,
+        durationSec: Double
+    ) -> MonochromeCatalogTrack? {
+        let targetTitle = monochromeNormalized(title)
+        let targetArtist = monochromeNormalized(artist)
+        guard !targetTitle.isEmpty, !targetArtist.isEmpty else { return nil }
+        let matches = tracks.filter { track in
+            guard monochromeNormalized(track.title) == targetTitle else { return false }
+            return track.artists.contains { monochromeNormalized($0) == targetArtist }
+        }
+        guard !matches.isEmpty else { return nil }
+        guard durationSec.isFinite, durationSec > 0 else { return matches.first }
+        var best = matches[0]
+        var bestDiff = monochromeDurationDiff(best.durationSec, durationSec)
+        for track in matches.dropFirst() {
+            let diff = monochromeDurationDiff(track.durationSec, durationSec)
+            if diff < bestDiff {
+                best = track
+                bestDiff = diff
+            }
+        }
+        return best
+    }
+
+    private static func monochromeCandidate(
+        ttml: String,
+        catalog: MonochromeCatalogTrack,
+        targetDurationSec: Double,
+        isManualQuery: Bool
+    ) -> OnlineCandidate? {
+        let trimmed = ttml.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = trimmed.lowercased()
+        guard !trimmed.isEmpty, (lower.hasPrefix("<?xml") || lower.contains("<tt")) else { return nil }
+        let lyricsDuration: Double? = {
+            if let catalogDuration = catalog.durationSec, catalogDuration > 0 { return catalogDuration }
+            return targetDurationSec > 0 ? targetDurationSec : nil
+        }()
+        let parsed = LyricsParser.detectAndParseLyrics(trimmed, audioDurationSec: lyricsDuration)
         guard let synced = parsed.syncedLyrics, !synced.isEmpty else { return nil }
 
-        let hasSpanWords = regexGroups(#"<span\b[^>]*\bbegin\s*="#, in: ttml, options: [.caseInsensitive]).first != nil
-        let hasWordSync = (payload?.hasWordSync ?? false) || hasSpanWords || synced.contains { !($0.words ?? []).isEmpty }
-        let displayTitle = (payload?.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayArtist = (payload?.artist ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let displayAlbum = (payload?.album ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let resolvedTitle = displayTitle.isEmpty ? cleanTitle : displayTitle
-        let resolvedArtist = displayArtist.isEmpty ? cleanArtist : displayArtist
-        let resolvedAlbum = displayAlbum.isEmpty ? album : displayAlbum
-        let metadataDuration = payload?.durationSec
-        let candidateDuration: Double? = durationSec > 0 ? durationSec : metadataDuration
-        let durationDiff: Double? = (durationSec > 0 && (metadataDuration ?? 0) > 0) ? abs((metadataDuration ?? 0) - durationSec) : nil
+        let hasSpanWords = regexGroups(#"<span\b[^>]*\bbegin\s*="#, in: trimmed, options: [.caseInsensitive]).first != nil
+        let hasWordSync = hasSpanWords || synced.contains { !($0.words ?? []).isEmpty }
+        let candidateDuration = catalog.durationSec ?? (targetDurationSec > 0 ? targetDurationSec : nil)
+        let durationDiff: Double? = {
+            guard let catalogDuration = catalog.durationSec, targetDurationSec > 0 else { return nil }
+            return abs(catalogDuration - targetDurationSec)
+        }()
 
-        let sourceName = (payload?.source ?? (payload?.isRawTtml == true ? "TTML" : "Apple")).trimmingCharacters(in: .whitespacesAndNewlines)
-        let isAppleTtml = payload.map { $0.isRawTtml || (($0.source ?? "").lowercased() == "apple") } ?? true
-
-        let slugBase = "\(sourceName.lowercased()) \(resolvedTitle) \(resolvedArtist)"
+        let slugBase = "apple \(catalog.title) \(catalog.primaryArtist)"
         var hash: UInt64 = 1469598103934665603
         for byte in slugBase.lowercased().utf8 {
             hash ^= UInt64(byte)
@@ -554,17 +722,17 @@ enum OnlineLyricsAPI {
         let hashTag = String(hash, radix: 16)
         let slugRaw = slugBase.lowercased().replacingOccurrences(of: #"[^a-z0-9]+"#, with: "-", options: .regularExpression)
         let slug = String(slugRaw.trimmingCharacters(in: CharacterSet(charactersIn: "-")).prefix(48))
-        let durationTag = durationSec > 0 ? "\(Int(durationSec.rounded()))-" : ""
+        let durationTag = candidateDuration.map { "\(Int($0.rounded()))-" } ?? ""
         let rawFile = "monochrome-\(durationTag)\(hashTag)-\(slug.isEmpty ? "lyrics" : slug).ttml"
 
         return OnlineCandidate(
             id: "monochrome:\(rawFile)",
             source: .monochrome,
-            platformId: payload?.sourceUrl,
+            platformId: nil,
             rawLyricFile: rawFile,
-            title: resolvedTitle,
-            artists: [resolvedArtist],
-            album: resolvedAlbum,
+            title: catalog.title,
+            artists: [catalog.primaryArtist],
+            album: catalog.album,
             duration: candidateDuration,
             durationDiffSec: durationDiff,
             matchType: isManualQuery ? "query" : "title+artist",
@@ -573,14 +741,15 @@ enum OnlineLyricsAPI {
             hasWordSync: hasWordSync,
             isSynced: true,
             score: hasWordSync ? 600 : 450,
-            inlineTtml: ttml,
+            inlineTtml: trimmed,
             inlineLrcOrPlain: nil,
-            ttmlBadge: isAppleTtml ? "Apple / TTML" : nil
+            ttmlBadge: "Apple / TTML"
         )
     }
 
-    /// Queries Monochrome's LyricsPlus backend for Apple Music TTML. It tries the
-    /// primary base URL, then the fallback base URL, then /v2/lyrics/get.
+    /// Resolves the exact catalog track on Monochrome, then requests its raw
+    /// Apple Music TTML from LyricsPlus. A result is returned only when both
+    /// title and artist match and the response is valid TTML.
     static func queryMonochromeLyrics(
         cleanTitle: String,
         cleanArtist: String,
@@ -591,36 +760,72 @@ enum OnlineLyricsAPI {
     ) async -> [OnlineCandidate] {
         let titleValue = cleanTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         let artistValue = cleanArtist.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !titleValue.isEmpty || !artistValue.isEmpty else {
+        guard !titleValue.isEmpty, !artistValue.isEmpty else {
             failureTracker?.fail("Monochrome")
             return []
         }
-        let paths = [monochromeTTMLPath, monochromeFallbackPath]
+        let encodedQuery = encodeMonochromeQueryValue("\(titleValue) \(artistValue)")
         var sawOKResponse = false
-        for path in paths {
-            for base in monochromeBaseURLs {
-                guard let url = monochromeLyricsURL(base: base, path: path, title: cleanTitle, artist: cleanArtist, album: album, durationSec: durationSec) else { continue }
-                guard let res = try? await get(url), res.ok, !res.text.isEmpty else { continue }
-                sawOKResponse = true
-                if let candidate = monochromeCandidate(
-                    response: res,
-                    cleanTitle: cleanTitle,
-                    cleanArtist: cleanArtist,
-                    album: album,
-                    durationSec: durationSec,
-                    isManualQuery: isManualQuery
-                ) {
-                    failureTracker?.succeed("Monochrome")
-                    return [candidate]
-                }
+        var matched: MonochromeCatalogTrack?
+        for base in monochromeSearchBaseURLs {
+            guard let url = URL(string: "\(base)?s=\(encodedQuery)") else { continue }
+            guard let res = try? await get(url), res.ok else { continue }
+            sawOKResponse = true
+            let json: Any?
+            if let parsedJSON = res.json {
+                json = parsedJSON
+            } else if let data = res.text.data(using: .utf8) {
+                json = try? JSONSerialization.jsonObject(with: data, options: [])
+            } else {
+                json = nil
+            }
+            let tracks = monochromeCatalogTracks(from: json)
+            if let best = monochromeBestMatch(in: tracks, title: titleValue, artist: artistValue, durationSec: durationSec) {
+                matched = best
+                break
             }
         }
-        if sawOKResponse {
-            failureTracker?.succeed("Monochrome")
-        } else {
-            failureTracker?.fail("Monochrome")
+        guard let catalog = matched else {
+            if sawOKResponse {
+                failureTracker?.succeed("Monochrome")
+            } else {
+                failureTracker?.fail("Monochrome")
+            }
+            return []
         }
-        return []
+
+        var rawTtml: String?
+        for base in monochromeTTMLBaseURLs {
+            guard let url = monochromeLyricsURL(
+                base: base,
+                title: catalog.title,
+                artist: catalog.primaryArtist,
+                album: catalog.album,
+                durationSec: catalog.durationSec ?? durationSec
+            ) else { continue }
+            guard let res = try? await get(url), res.ok, !res.text.isEmpty else { continue }
+            sawOKResponse = true
+            if let xml = extractMonochromeTtmlXml(res.text, res.json) {
+                rawTtml = xml
+                break
+            }
+        }
+        guard let ttml = rawTtml,
+              let candidate = monochromeCandidate(
+                  ttml: ttml,
+                  catalog: catalog,
+                  targetDurationSec: durationSec,
+                  isManualQuery: isManualQuery
+              ) else {
+            if sawOKResponse {
+                failureTracker?.succeed("Monochrome")
+            } else {
+                failureTracker?.fail("Monochrome")
+            }
+            return []
+        }
+        failureTracker?.succeed("Monochrome")
+        return [candidate]
     }
 
     // MARK: LRCLIB

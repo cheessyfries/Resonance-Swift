@@ -637,7 +637,8 @@ private struct NowPlayingLyricsSearchSheet: View {
                     onApplied()
                     dismiss()
                 } else {
-                    applyError = "Could not load lyrics. Try again."
+                    let detail = res.errorDetail ?? res.message
+                    applyError = detail.isEmpty ? "Could not load lyrics. Try again." : detail
                     failedCandidateId = candidate.id
                 }
             }
