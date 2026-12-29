@@ -29,6 +29,10 @@ extension OnlineLyricsAPI {
     }
 
     static func compareCandidates(_ a: OnlineCandidate, _ b: OnlineCandidate) -> Bool {
+        let aMonochromeTTML = a.source == .monochrome && (a.inlineTtml.map { isValidMonochromeTtml($0) } ?? false)
+        let bMonochromeTTML = b.source == .monochrome && (b.inlineTtml.map { isValidMonochromeTtml($0) } ?? false)
+        if aMonochromeTTML != bMonochromeTTML { return bMonochromeTTML }
+
         let aExplicit = a.isExplicitCandidate ? 1 : 0
         let bExplicit = b.isExplicitCandidate ? 1 : 0
         if bExplicit != aExplicit { return (bExplicit - aExplicit) < 0 }
@@ -69,6 +73,7 @@ extension OnlineLyricsAPI {
         let durationSec = (duration.isFinite && duration > 0) ? duration.rounded() : 0
         let cleanTitle = LyricsText.cleanTrackTitle(title)
         let cleanArtist = LyricsText.cleanArtistName(artist)
+        let fullArtist = LyricsQueryNormalizer.cleanArtistFull(artist)
         let trimmedQuery = customQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isManualQuery = !trimmedQuery.isEmpty
         let allowInstrumental = regexGroups(#"\binstrumental\b"#, in: title, options: [.caseInsensitive]).first != nil
@@ -102,18 +107,27 @@ extension OnlineLyricsAPI {
 
         async let paxTask = queryPaxsenixTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
         async let blTask = queryBetterLyricsTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
-        async let monochromeTask = queryMonochromeLyrics(cleanTitle: cleanTitle, cleanArtist: cleanArtist, album: album, durationSec: durationSec, displayTitle: title, isManualQuery: isManualQuery, failureTracker: failureTracker)
-        async let lrclibTask = queryLrclibBackup(cleanTitle: cleanTitle, cleanArtist: cleanArtist, durationSec: durationSec, customQuery: customQuery, failureTracker: failureTracker)
+        async let monochromeTask = queryMonochromeLyrics(cleanTitle: cleanTitle, cleanArtist: artist, album: album, durationSec: durationSec, displayTitle: title, customQuery: customQuery, isManualQuery: isManualQuery, failureTracker: failureTracker)
+        async let lrclibTask = queryLrclibBackup(cleanTitle: cleanTitle, cleanArtist: artist, durationSec: durationSec, customQuery: customQuery, failureTracker: failureTracker)
         let (paxCandidates, blCandidates, monochromeCandidates, lrclibCandidates) = await (paxTask, blTask, monochromeTask, lrclibTask)
+
+        let manualTarget = trimmedQuery.isEmpty ? nil : LyricsQueryNormalizer.parseTitleArtist(trimmedQuery)
+        let gateTitle = manualTarget?.title ?? cleanTitle
+        let gateArtist = manualTarget?.artist ?? (fullArtist.isEmpty ? cleanArtist : fullArtist)
+        let gateTitles = LyricsQueryNormalizer.titleVariants(gateTitle)
+        let gateArtists = LyricsQueryNormalizer.artistVariants(gateArtist)
 
         func passesStrictGate(_ m: OnlineCandidate) -> Bool {
             if !allowInstrumental && isInstrumentalTitle(m.title) { return false }
-            if LyricsText.scoreTitleMatch(m.title, cleanTitle) < 80 { return false }
+            let titleOK = gateTitles.contains { LyricsText.scoreTitleMatch(m.title, $0) >= 80 }
+            if !titleOK { return false }
             let artistScore: Int
             if m.artists.isEmpty {
                 artistScore = 80
             } else {
-                artistScore = m.artists.map { LyricsText.scoreArtistMatch($0, cleanArtist) }.max() ?? 0
+                artistScore = m.artists.map { candidateArtist in
+                    gateArtists.map { LyricsText.scoreArtistMatch(candidateArtist, $0) }.max() ?? 0
+                }.max() ?? 0
             }
             if artistScore < 80 { return false }
             return true

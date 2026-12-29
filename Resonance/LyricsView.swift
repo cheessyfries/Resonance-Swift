@@ -6,6 +6,7 @@ import Combine
 
 struct FlowLayout: Layout {
     var spacing: CGFloat = 6
+    var isTrailing: Bool = false
 
     struct Row {
         var indices: [Int] = []
@@ -48,7 +49,7 @@ struct FlowLayout: Layout {
         let (rows, sizes) = buildRows(subviews: subviews, maxWidth: bounds.width)
         var y = bounds.minY
         for row in rows {
-            var x = bounds.minX
+            var x = isTrailing ? bounds.maxX - row.width : bounds.minX
             for i in row.indices {
                 let s = sizes[i]
                 subviews[i].place(at: CGPoint(x: x, y: y + (row.height - s.height) / 2), proposal: ProposedViewSize(s))
@@ -580,6 +581,9 @@ struct LyricsSearchSheet: View {
         }
         .onAppear {
             model.onlineStatusTrackId = trackId
+            if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let track {
+                query = LyricsQueryNormalizer.prefill(title: track.title, artist: track.artist)
+            }
             if matches.isEmpty, let track {
                 model.searchOnlineLyrics(track: track, customQuery: nil, forceRefresh: false)
             }
@@ -612,13 +616,13 @@ struct LyricsSearchSheet: View {
                         .foregroundStyle(.white.opacity(0.6))
                         .lineLimit(1)
                     HStack(spacing: 5) {
-                        PillBadge(text: c.sourceLabel, color: sourceColor(c.source))
-                        PillBadge(text: c.formatLabel, color: .white)
+                        PillBadge(text: c.badgeSourceLabel, color: sourceColor(c.source))
+                        PillBadge(text: c.badgeFormatLabel, color: .white)
                         if let ttmlBadge = c.ttmlBadge {
                             PillBadge(text: ttmlBadge, color: .pink)
                         }
                         if c.hasWordSync {
-                            PillBadge(text: "Word-Synced", color: .purple)
+                            PillBadge(text: c.badgeWordSyncLabel, color: .purple)
                         } else if c.isSynced {
                             PillBadge(text: "Synced", color: .green)
                         }
@@ -817,6 +821,34 @@ private struct SyncedLyricBlock: Identifiable {
     var lineIndices: [Int]
 }
 
+/// Decides left/right alignment from TTML vocalist agents. Group agents such as
+/// v1000 are ignored. v1 leads; other vocalists trail when more than one exists.
+private struct LyricVocalistLayout {
+    let vocalistAgents: [String]
+    let primaryAgent: String?
+
+    var isMultiVocalist: Bool { vocalistAgents.count > 1 }
+
+    init(lines: [LyricLine]) {
+        var ordered: [String] = []
+        var seen = Set<String>()
+        for line in lines {
+            guard let raw = line.agent?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else { continue }
+            if line.isGroupAgent || LyricsParser.isGroupAgentIdentifier(raw) { continue }
+            if seen.insert(raw).inserted { ordered.append(raw) }
+        }
+        vocalistAgents = ordered
+        primaryAgent = ordered.contains("v1") ? "v1" : ordered.first
+    }
+
+    func isTrailing(_ line: LyricLine) -> Bool {
+        guard isMultiVocalist, let primaryAgent else { return false }
+        guard let raw = line.agent?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !raw.isEmpty else { return false }
+        if line.isGroupAgent || LyricsParser.isGroupAgentIdentifier(raw) { return false }
+        return raw != primaryAgent
+    }
+}
+
 /// Shared synced lyric list for Now Playing and the full Lyrics view. Only this
 /// view observes the active line state, and each Equatable row receives only the
 /// data it draws, so unchanged rows are skipped when a line or word changes.
@@ -852,6 +884,10 @@ struct SyncedLyricsList: View {
         return blocks
     }
 
+    private var vocalistLayout: LyricVocalistLayout {
+        LyricVocalistLayout(lines: lines)
+    }
+
     var body: some View {
         ScrollViewReader { proxy in
             ZStack(alignment: .bottom) {
@@ -868,6 +904,8 @@ struct SyncedLyricsList: View {
                                         wordSyncEnabled: wordSyncEnabled,
                                         offsetSeconds: offsetSeconds,
                                         clock: clock,
+                                        isTrailing: vocalistLayout.isTrailing(lines[index]),
+                                        isMultiVocalist: vocalistLayout.isMultiVocalist,
                                         onTap: { target in
                                             handleTap(target: target, index: index, proxy: proxy)
                                         }
@@ -995,6 +1033,8 @@ private struct SyncedLyricRow: View, Equatable {
     let wordSyncEnabled: Bool
     let offsetSeconds: Double
     let clock: LyricClock
+    let isTrailing: Bool
+    let isMultiVocalist: Bool
     let onTap: (Double) -> Void
 
     static func == (lhs: SyncedLyricRow, rhs: SyncedLyricRow) -> Bool {
@@ -1002,7 +1042,9 @@ private struct SyncedLyricRow: View, Equatable {
         lhs.line == rhs.line &&
         lhs.isLineActive == rhs.isLineActive &&
         lhs.wordSyncEnabled == rhs.wordSyncEnabled &&
-        lhs.offsetSeconds == rhs.offsetSeconds
+        lhs.offsetSeconds == rhs.offsetSeconds &&
+        lhs.isTrailing == rhs.isTrailing &&
+        lhs.isMultiVocalist == rhs.isMultiVocalist
     }
 
     private var wordGroups: [LyricWord] { line.wordGroups }
@@ -1013,15 +1055,18 @@ private struct SyncedLyricRow: View, Equatable {
                 SyncedActiveLyricLine(
                     line: line,
                     clock: clock,
-                    offsetSeconds: offsetSeconds
+                    offsetSeconds: offsetSeconds,
+                    isTrailing: isTrailing
                 )
             } else {
-                SyncedStaticLyricLine(line: line)
+                SyncedStaticLyricLine(line: line, isTrailing: isTrailing)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: isTrailing ? .trailing : .leading)
+        .padding(.leading, isTrailing ? 36 : 0)
+        .padding(.trailing, isMultiVocalist && !isTrailing ? 36 : 0)
         .opacity(isLineActive ? (line.isBackgroundVocal ? 0.75 : 1.0) : 0.38)
-        .scaleEffect(isLineActive ? 1.0 : 0.96, anchor: .leading)
+        .scaleEffect(isLineActive ? 1.0 : 0.96, anchor: isTrailing ? .trailing : .leading)
         .contentShape(Rectangle())
         .onTapGesture {
             onTap(max(0, line.startTime - offsetSeconds))
@@ -1036,6 +1081,7 @@ private struct SyncedLyricRow: View, Equatable {
 /// white; the row applies line-level opacity and scale.
 private struct SyncedStaticLyricLine: View {
     let line: LyricLine
+    let isTrailing: Bool
 
     private var wordGroups: [LyricWord] { line.wordGroups }
     private var lineFont: Font {
@@ -1047,19 +1093,20 @@ private struct SyncedStaticLyricLine: View {
     var body: some View {
         Group {
             if !wordGroups.isEmpty {
-                FlowLayout(spacing: 5) {
+                FlowLayout(spacing: 5, isTrailing: isTrailing) {
                     ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
                         LyricWordView(word: word)
                     }
                 }
                 .font(lineFont)
                 .lineSpacing(3)
+                .multilineTextAlignment(isTrailing ? .trailing : .leading)
             } else {
                 Text(line.text.isEmpty ? " " : line.text)
                     .font(lineFont)
                     .tracking(-0.2)
                     .foregroundStyle(Color.white)
-                    .multilineTextAlignment(.leading)
+                    .multilineTextAlignment(isTrailing ? .trailing : .leading)
                     .lineSpacing(3)
             }
         }
@@ -1073,6 +1120,7 @@ private struct SyncedActiveLyricLine: View {
     let line: LyricLine
     let clock: LyricClock
     let offsetSeconds: Double
+    let isTrailing: Bool
 
     private var wordGroups: [LyricWord] { line.wordGroups }
     private var lineFont: Font {
@@ -1084,13 +1132,14 @@ private struct SyncedActiveLyricLine: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !player.isPlaying)) { timeline in
             let time = max(0, clock.time(at: timeline.date) + offsetSeconds)
-            FlowLayout(spacing: 5) {
+            FlowLayout(spacing: 5, isTrailing: isTrailing) {
                 ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
                     SyncedKaraokeWordView(word: word, time: time)
                 }
             }
             .font(lineFont)
             .lineSpacing(3)
+            .multilineTextAlignment(isTrailing ? .trailing : .leading)
         }
     }
 }

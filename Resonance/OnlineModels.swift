@@ -46,6 +46,18 @@ struct OnlineCandidate: Identifiable, Hashable {
         return "Text"
     }
 
+    var badgeSourceLabel: String {
+        source == .monochrome ? "MONOCHROME" : sourceLabel
+    }
+
+    var badgeFormatLabel: String {
+        source == .monochrome ? "TTML / WORD" : formatLabel
+    }
+
+    var badgeWordSyncLabel: String {
+        source == .monochrome ? "WORD-SYNCED" : "Word-Synced"
+    }
+
     var matchLabel: String {
         switch matchType {
         case "title+artist+duration": return "Exact"
@@ -288,6 +300,156 @@ enum LyricsText {
         let asterisks = regexGroups(#"\*+"#, in: plain, options: []).count
         let blanks = regexGroups(#"_{3,}|\[(?:censored|redacted|bleep)\]"#, in: plain, options: [.caseInsensitive]).count
         return asterisks + blanks
+    }
+}
+
+// MARK: - Smart title and artist query normalization (Monochrome and LRCLIB)
+
+enum LyricsQueryNormalizer {
+    struct TrackQuery: Hashable {
+        let title: String
+        let artist: String
+    }
+
+    static func cleanTitle(_ title: String) -> String {
+        var s = title.replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        s = regexReplace(#"\s*[\(\[\uFF08\u3010][^\)\]\uFF09\u3011]*\b(?:feat\.?|ft\.?|featuring|with)\b[^\)\]\uFF09\u3011]*[\)\]\uFF09\u3011]"#, in: s, with: " ")
+        s = regexReplace(#"\s*[\(\[\uFF08\u3010]\s*(?:remaster(?:ed)?(?:\s+\d{4})?|explicit|clean)\s*[\)\]\uFF09\u3011]"#, in: s, with: " ")
+        s = regexReplace(#"\s*-\s*remaster(?:ed)?(?:\s+\d{4})?\s*$"#, in: s, with: " ")
+        s = regexReplace(#"\s+(?:feat\.?|ft\.?|featuring)\s+.+$"#, in: s, with: " ")
+        s = regexReplace(#"\s+"#, in: s, with: " ")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func cleanArtistFull(_ artist: String) -> String {
+        var s = artist.replacingOccurrences(of: "\u{FEFF}", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return "" }
+        s = regexReplace(#"\s*[\(\[]\s*(?:feat\.?|ft\.?|featuring|with)\b[^\)\]]*[\)\]]"#, in: s, with: " ")
+        s = regexReplace(#"\s+(?:feat\.?|ft\.?|featuring|with)\b.*$"#, in: s, with: " ")
+        s = regexReplace(#"[\s,;/&+\-\u00B7\u2022]+$"#, in: s, with: "")
+        s = regexReplace(#"\s+"#, in: s, with: " ")
+        return s.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    static func primaryArtist(_ artist: String) -> String {
+        let full = cleanArtistFull(artist)
+        guard !full.isEmpty else { return "" }
+        let first = full.components(regex: #"\s*(?:,|&|;)\s*"#).first ?? full
+        let trimmed = first.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? full : trimmed
+    }
+
+    static func artistVariants(_ artist: String) -> [String] {
+        let full = cleanArtistFull(artist)
+        guard !full.isEmpty else { return [] }
+        let primary = primaryArtist(full)
+        var result: [String] = []
+        for value in [primary, full] where !value.isEmpty {
+            if !result.contains(where: { $0.lowercased() == value.lowercased() }) {
+                result.append(value)
+            }
+        }
+        return result
+    }
+
+    /// Converts standalone 2, 3, 4, 5 to II, III, IV, V, or the reverse.
+    static func alternateTitle(_ title: String) -> String? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let numberMap = ["2": "II", "3": "III", "4": "IV", "5": "V"]
+        let romanMap = ["II": "2", "III": "3", "IV": "4", "V": "5"]
+
+        func replaceTokens(pattern: String, map: [String: String], caseInsensitive: Bool) -> String? {
+            let options: NSRegularExpression.Options = caseInsensitive ? [.caseInsensitive] : []
+            guard let re = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
+            let ns = trimmed as NSString
+            let matches = re.matches(in: trimmed, options: [], range: NSRange(location: 0, length: ns.length)).reversed()
+            var result = trimmed
+            var changed = false
+            for match in matches {
+                let raw = ns.substring(with: match.range)
+                if let replacement = map[raw.uppercased()] ?? map[raw] {
+                    result = (result as NSString).replacingCharacters(in: match.range, with: replacement)
+                    changed = true
+                }
+            }
+            return changed ? result : nil
+        }
+
+        if let alternate = replaceTokens(
+            pattern: #"(?<![A-Za-z0-9])(?:2|3|4|5)(?![A-Za-z0-9])"#,
+            map: numberMap,
+            caseInsensitive: false
+        ) { return alternate }
+        return replaceTokens(
+            pattern: #"(?<![A-Za-z0-9])(?:III|II|IV|V)(?![A-Za-z0-9])"#,
+            map: romanMap,
+            caseInsensitive: true
+        )
+    }
+
+    static func titleVariants(_ title: String) -> [String] {
+        let cleaned = cleanTitle(title)
+        guard !cleaned.isEmpty else { return [] }
+        var result = [cleaned]
+        if let alternate = alternateTitle(cleaned), !result.contains(where: { $0.lowercased() == alternate.lowercased() }) {
+            result.append(alternate)
+        }
+        return result
+    }
+
+    /// Primary title + primary artist first; numeral variant and full artist string as fallbacks.
+    static func queryPairs(title: String, artist: String) -> [TrackQuery] {
+        let titles = titleVariants(title)
+        let artists = artistVariants(artist)
+        guard !titles.isEmpty, !artists.isEmpty else { return [] }
+        var result: [TrackQuery] = []
+        var seen = Set<String>()
+        for artistValue in artists {
+            for titleValue in titles {
+                let key = "\(titleValue.lowercased())|\(artistValue.lowercased())"
+                if seen.insert(key).inserted {
+                    result.append(TrackQuery(title: titleValue, artist: artistValue))
+                }
+            }
+        }
+        return result
+    }
+
+    static func prefill(title: String, artist: String) -> String {
+        let cleanedTitle = cleanTitle(title)
+        let artistValue = primaryArtist(artist)
+        if !cleanedTitle.isEmpty && !artistValue.isEmpty {
+            return "\(cleanedTitle) - \(artistValue)"
+        }
+        return cleanedTitle.isEmpty ? artistValue : cleanedTitle
+    }
+
+    static func parseTitleArtist(_ raw: String) -> (title: String, artist: String)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = trimmed.range(of: " - ", options: .backwards) else { return nil }
+        let title = cleanTitle(String(trimmed[..<range.lowerBound]))
+        let artist = cleanArtistFull(String(trimmed[range.upperBound...]))
+        guard !title.isEmpty, !artist.isEmpty else { return nil }
+        return (title, artist)
+    }
+
+    static func searchQueryVariants(_ raw: String) -> [String] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        if let parsed = parseTitleArtist(trimmed) {
+            return queryPairs(title: parsed.title, artist: parsed.artist).map { "\($0.title) \($0.artist)" }
+        }
+        let cleaned = cleanTitle(trimmed)
+        guard !cleaned.isEmpty else { return [] }
+        var result = [cleaned]
+        if let alternate = alternateTitle(cleaned), !result.contains(where: { $0.lowercased() == alternate.lowercased() }) {
+            result.append(alternate)
+        }
+        return result
     }
 }
 

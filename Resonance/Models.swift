@@ -130,6 +130,10 @@ struct LyricLine: Hashable {
     var words: [LyricSyllable]?
     var stanzaBreakBefore: Bool = false
     var isBackgroundVocal: Bool = false
+    /// TTML `ttm:agent` value for this line, for example v1, v2 or v1000.
+    var agent: String? = nil
+    /// True when the agent is a group-style agent, not a vocalist.
+    var isGroupAgent: Bool = false
 }
 
 extension LyricLine {

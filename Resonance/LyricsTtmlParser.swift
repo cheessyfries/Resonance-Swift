@@ -31,6 +31,57 @@ extension LyricsParser {
         node.name == "span" && isBackgroundRole(node)
     }
 
+    /// True for a TTML group-style agent ID such as v1000. Group agents are not vocalists.
+    static func isGroupAgentIdentifier(_ raw: String?) -> Bool {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("v"), let number = Int(lower.dropFirst()), number >= 1000 {
+            return true
+        }
+        return false
+    }
+
+    private static func normalizedAgent(_ raw: String?) -> String? {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
+        return raw.lowercased()
+    }
+
+    private static func agentIsGroup(_ agent: String?, groupIDs: Set<String>) -> Bool {
+        guard let agent else { return false }
+        return isGroupAgentIdentifier(agent) || groupIDs.contains(agent)
+    }
+
+    private static func groupAgentIDs(in ttml: String) -> Set<String> {
+        var ids = Set<String>()
+        for match in regexGroups(#"<(?:[\w-]+:)?agent\b([^>]*)>"#, in: ttml, options: [.caseInsensitive]) {
+            let attrs = match[1]
+            let type = (parseAttrValue(attrs, "type") ?? "").lowercased()
+            guard type == "group", let id = normalizedAgent(parseAttrValue(attrs, "id")) else { continue }
+            ids.insert(id)
+        }
+        return ids
+    }
+
+    /// First agent on a non-background span inside a paragraph, used when the paragraph has none.
+    private static func firstSpanAgent(in children: [TTMLChild]) -> String? {
+        var found: String? = nil
+        func walk(_ children: [TTMLChild]) {
+            guard found == nil else { return }
+            for child in children {
+                guard case .node(let node) = child else { continue }
+                if isNonLyricRole(node) || isBackgroundSpan(node) { continue }
+                if node.name == "span", let agent = normalizedAgent(node.attr("agent") ?? node.attr("ttm:agent")) {
+                    found = agent
+                    return
+                }
+                walk(node.children)
+                if found != nil { return }
+            }
+        }
+        walk(children)
+        return found
+    }
+
     /// True when the whole line is only parenthesized background vocals, such
     /// as "(What?)" or "(Chicka-chicka)". Words outside the parentheses, as in
     /// "(Sittin' On) The Dock of the Bay", keep the line as a main vocal.
@@ -281,6 +332,7 @@ extension LyricsParser {
 
         let paragraphs = nodes.filter { $0.name == "p" }
         let allSpans = nodes.filter { $0.name == "span" }
+        let declaredGroupAgents = groupAgentIDs(in: ttmlText)
 
         var maxRawNumeric = 0.0
         var maxRawInteger = 0.0
@@ -344,6 +396,7 @@ extension LyricsParser {
 
             let roleAttr = (p.attr("role") ?? "").lowercased()
             let isBackground = roleAttr == "x-bg" || roleAttr == "bg"
+            let pAgent = normalizedAgent(p.attr("agent") ?? p.attr("ttm:agent"))
 
             for (lineIndex, lineChildren) in paragraphLines.enumerated() {
                 let preliminaryText = extractText(lineChildren)
@@ -381,6 +434,7 @@ extension LyricsParser {
 
                     if let start = lineStartSec, start.isFinite {
                         let flaggedBackground = isBackground || isParenthesizedBackgroundVocal(text)
+                        let lineAgent = pAgent ?? firstSpanAgent(in: lineChildren)
                         let currentSeq = lineSeq
                         orderedLines.append(TTMLOrderedLine(
                             line: LyricLine(
@@ -389,7 +443,9 @@ extension LyricsParser {
                                 endTime: resolvedEndSec,
                                 words: words.isEmpty ? nil : words,
                                 stanzaBreakBefore: stanzaBreakBefore && lineIndex == 0,
-                                isBackgroundVocal: flaggedBackground
+                                isBackgroundVocal: flaggedBackground,
+                                agent: lineAgent,
+                                isGroupAgent: agentIsGroup(lineAgent, groupIDs: declaredGroupAgents)
                             ),
                             docOrder: pDocOrder,
                             seq: currentSeq,
@@ -428,6 +484,7 @@ extension LyricsParser {
                     }
                     let bgStart = bgBegin ?? bgWords.first?.startTime ?? bgInheritedBegin
                     let bgFinalEnd = bgEnd ?? bgWords.last?.endTime ?? pEndSec
+                    let bgAgent = normalizedAgent(bg.attr("agent") ?? bg.attr("ttm:agent") ?? p.attr("agent") ?? p.attr("ttm:agent"))
                     if let start = bgStart, start.isFinite, !bgText.isEmpty {
                         plainLines.append(bgText)
                         orderedLines.append(TTMLOrderedLine(
@@ -437,7 +494,9 @@ extension LyricsParser {
                                 endTime: bgFinalEnd,
                                 words: bgWords.isEmpty ? nil : bgWords,
                                 stanzaBreakBefore: false,
-                                isBackgroundVocal: true
+                                isBackgroundVocal: true,
+                                agent: bgAgent,
+                                isGroupAgent: agentIsGroup(bgAgent, groupIDs: declaredGroupAgents)
                             ),
                             docOrder: nodePositions[ObjectIdentifier(bg)] ?? pDocOrder,
                             seq: lineSeq,
@@ -459,9 +518,18 @@ extension LyricsParser {
                 if !text.isEmpty { plainLines.append(text) }
                 if let begin = sBegin, begin.isFinite, !text.isEmpty {
                     let flaggedBackground = isBackgroundRole(sp) || isParenthesizedBackgroundVocal(text)
+                    let spAgent = normalizedAgent(sp.attr("agent") ?? sp.attr("ttm:agent"))
                     let currentSeq = lineSeq
                     orderedLines.append(TTMLOrderedLine(
-                        line: LyricLine(text: text, startTime: begin, endTime: sEnd, words: nil, isBackgroundVocal: flaggedBackground),
+                        line: LyricLine(
+                            text: text,
+                            startTime: begin,
+                            endTime: sEnd,
+                            words: nil,
+                            isBackgroundVocal: flaggedBackground,
+                            agent: spAgent,
+                            isGroupAgent: agentIsGroup(spAgent, groupIDs: declaredGroupAgents)
+                        ),
                         docOrder: nodePositions[ObjectIdentifier(sp)] ?? 0,
                         seq: currentSeq,
                         parentSeq: flaggedBackground ? lastMainSeq : nil
@@ -661,6 +729,8 @@ extension LyricsParser {
             return parts
         }
 
+        let declaredGroupAgents = groupAgentIDs(in: ttmlText)
+
         // Keep nested background vocal spans as their own timed lines.
         let bgSpanRegex = #"<((?:[\w-]+:)?span)\b([^>]*)>([\s\S]*?)<\/\1>"#
         if let re = try? NSRegularExpression(pattern: bgSpanRegex, options: [.caseInsensitive]) {
@@ -677,8 +747,17 @@ extension LyricsParser {
                 var end: Double? = ts(parseAttrValue(spAttrs, "end"))
                 if end == nil, let b = begin, let d = dur { end = b + d }
                 guard let start = begin, start.isFinite else { continue }
+                let bgAgent = normalizedAgent(parseAttrValue(spAttrs, "agent"))
                 plainLines.append(text)
-                syncedLyrics.append(LyricLine(text: text, startTime: start, endTime: end, words: nil, isBackgroundVocal: true))
+                syncedLyrics.append(LyricLine(
+                    text: text,
+                    startTime: start,
+                    endTime: end,
+                    words: nil,
+                    isBackgroundVocal: true,
+                    agent: bgAgent,
+                    isGroupAgent: agentIsGroup(bgAgent, groupIDs: declaredGroupAgents)
+                ))
             }
         }
 
@@ -693,6 +772,7 @@ extension LyricsParser {
             if pEnd == nil, let b = pBegin, let d = pDur { pEnd = b + d }
             let roleAttr = (parseAttrValue(attrs, "role") ?? "").lowercased()
             let isBackground = roleAttr == "x-bg" || roleAttr == "bg"
+            let pAgent = normalizedAgent(parseAttrValue(attrs, "agent"))
 
             for segment in segments {
                 var syllables: [LyricSyllable] = []
@@ -767,7 +847,9 @@ extension LyricsParser {
                         startTime: start,
                         endTime: lineEnd,
                         words: syllables.isEmpty ? nil : syllables,
-                        isBackgroundVocal: isBackground || isParenthesizedBackgroundVocal(text)
+                        isBackgroundVocal: isBackground || isParenthesizedBackgroundVocal(text),
+                        agent: pAgent,
+                        isGroupAgent: agentIsGroup(pAgent, groupIDs: declaredGroupAgents)
                     ))
                 }
             }

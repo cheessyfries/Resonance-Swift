@@ -325,10 +325,7 @@ private struct NowPlayingLyricsSearchSheet: View {
     init(track: Track, onApplied: @escaping () -> Void = {}) {
         self.track = track
         self.onApplied = onApplied
-        let prefill = [track.title, track.artist]
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: " ")
+        let prefill = LyricsQueryNormalizer.prefill(title: track.title, artist: track.artist)
         _query = State(initialValue: prefill)
     }
 
@@ -507,13 +504,13 @@ private struct NowPlayingLyricsSearchSheet: View {
                             .foregroundStyle(.white.opacity(0.6))
                             .lineLimit(1)
                         HStack(spacing: 5) {
-                            PillBadge(text: c.sourceLabel, color: sourceColor(c.source))
-                            PillBadge(text: c.formatLabel, color: .white)
+                            PillBadge(text: c.badgeSourceLabel, color: sourceColor(c.source))
+                            PillBadge(text: c.badgeFormatLabel, color: .white)
                             if let ttmlBadge = c.ttmlBadge {
                                 PillBadge(text: ttmlBadge, color: .pink)
                             }
                             if c.hasWordSync {
-                                PillBadge(text: "Word-Synced", color: .purple)
+                                PillBadge(text: c.badgeWordSyncLabel, color: .purple)
                             } else if c.isSynced {
                                 PillBadge(text: "Synced", color: .green)
                             }
