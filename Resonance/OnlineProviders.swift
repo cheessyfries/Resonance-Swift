@@ -439,10 +439,18 @@ enum OnlineLyricsAPI {
         "/v1/ttml/get",
         "/v2/lyrics/get"
     ]
+    static let monochromePaxsenixSearchURL = "https://lyrics.paxsenix.org/apple-music/search"
+    static let monochromePaxsenixLyricsURL = "https://lyrics.paxsenix.org/apple-music/lyrics"
+    static let monochromeItunesSearchURL = "https://itunes.apple.com/search"
     static let monochromeTTMLPath = "/v1/ttml/get"
     static let monochromeTTMLSource = "apple,lyricsplus"
     static let monochromeBrowserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
-    static let monochromeRequestHeaders = ["User-Agent": monochromeBrowserUserAgent]
+    /// Monochrome Origin and Referer headers, so LyricsPlus returns the same TTML files as Monochrome.
+    static let monochromeRequestHeaders = [
+        "User-Agent": monochromeBrowserUserAgent,
+        "Origin": "https://monochrome.tf",
+        "Referer": "https://monochrome.tf/"
+    ]
 
     /// Percent-encodes one query value. Spaces become %20, and & and + are escaped.
     static func encodeMonochromeQueryValue(_ value: String) -> String {
@@ -536,11 +544,26 @@ enum OnlineLyricsAPI {
     }
 
     private struct MonochromeCatalogTrack {
+        let trackId: String?
         let title: String
         let artists: [String]
         let primaryArtist: String
         let album: String?
         let durationSec: Double?
+    }
+
+    private static func monochromeTrackId(from dictionary: [String: Any]) -> String? {
+        let keys = ["trackId", "track_id", "adamId", "adam_id", "appleMusicId", "apple_music_id", "id"]
+        for key in keys {
+            guard let value = dictionary[key] else { continue }
+            if let number = value as? NSNumber {
+                let intValue = number.int64Value
+                if intValue > 0 { return String(intValue) }
+            } else if let raw = monochromeTrimmedString(value), !raw.isEmpty, raw.allSatisfy({ $0.isNumber }) {
+                return raw
+            }
+        }
+        return nil
     }
 
     private static func monochromeTrimmedString(_ value: Any?) -> String? {
@@ -624,17 +647,22 @@ enum OnlineLyricsAPI {
     }
 
     private static func monochromeTrack(from dictionary: [String: Any]) -> MonochromeCatalogTrack? {
-        guard let title = monochromeString(in: dictionary, keys: ["title", "trackTitle", "track_title", "trackName", "track_name", "songTitle", "song_title", "name"]) else {
+        let attributes = dictionary["attributes"] as? [String: Any]
+        let titleKeys = ["title", "trackTitle", "track_title", "trackName", "track_name", "songTitle", "song_title", "name"]
+        guard let title = monochromeString(in: dictionary, keys: titleKeys)
+            ?? attributes.flatMap({ monochromeString(in: $0, keys: titleKeys) }) else {
             return nil
         }
-        let artists = monochromeArtists(from: dictionary)
+        let directArtists = monochromeArtists(from: dictionary)
+        let artists = directArtists.isEmpty ? (attributes.map { monochromeArtists(from: $0) } ?? []) : directArtists
         guard let primaryArtist = artists.first else { return nil }
         return MonochromeCatalogTrack(
+            trackId: monochromeTrackId(from: dictionary) ?? attributes.flatMap { monochromeTrackId(from: $0) },
             title: title,
             artists: artists,
             primaryArtist: primaryArtist,
-            album: monochromeAlbum(from: dictionary),
-            durationSec: monochromeDurationSec(from: dictionary)
+            album: monochromeAlbum(from: dictionary) ?? attributes.flatMap { monochromeAlbum(from: $0) },
+            durationSec: monochromeDurationSec(from: dictionary) ?? attributes.flatMap { monochromeDurationSec(from: $0) }
         )
     }
 
@@ -691,7 +719,7 @@ enum OnlineLyricsAPI {
             guard monochromeNormalized(track.title) == rawTargetTitle else { return false }
             return track.artists.contains { monochromeNormalized($0) == rawTargetArtist }
         }
-        let matches: [MonochromeCatalogTrack]
+        var matches: [MonochromeCatalogTrack]
         if !exact.isEmpty {
             matches = exact
         } else {
@@ -700,6 +728,12 @@ enum OnlineLyricsAPI {
                 return track.artists.contains {
                     monochromeNormalized(LyricsText.cleanArtistName($0)) == cleanTargetArtist
                 }
+            }
+        }
+        if matches.isEmpty {
+            matches = tracks.filter { track in
+                guard LyricsText.scoreTitleMatch(track.title, title) >= 80 else { return false }
+                return track.artists.contains { LyricsText.scoreArtistMatch($0, artist) >= 80 }
             }
         }
         guard !matches.isEmpty else { return nil }
@@ -725,7 +759,8 @@ enum OnlineLyricsAPI {
         displayTitle: String,
         targetDurationSec: Double,
         isManualQuery: Bool,
-        inlineTtml: String
+        inlineTtml: String,
+        trackId: String? = nil
     ) -> OnlineCandidate {
         let candidateDuration = matchedDurationSec ?? (targetDurationSec > 0 ? targetDurationSec : nil)
         let durationDiff: Double? = {
@@ -749,7 +784,7 @@ enum OnlineLyricsAPI {
         return OnlineCandidate(
             id: "monochrome:\(rawFile)",
             source: .monochrome,
-            platformId: nil,
+            platformId: trackId,
             rawLyricFile: rawFile,
             title: shownTitle.isEmpty ? matchedTitle : shownTitle,
             artists: [matchedArtist],
@@ -766,6 +801,88 @@ enum OnlineLyricsAPI {
             inlineLrcOrPlain: nil,
             ttmlBadge: nil
         )
+    }
+
+    /// Parses search results from the Paxsenix Apple Music search or the iTunes
+    /// Search API into catalog tracks that carry an Apple Music track ID.
+    private static func monochromeSearchTracks(fromJSON json: Any?) -> [MonochromeCatalogTrack] {
+        var tracks: [MonochromeCatalogTrack] = []
+        var seenIds = Set<String>()
+        for item in itunesTracks(fromJSON: json) {
+            guard let name = monochromeTrimmedString(item.trackName),
+                  let artistName = monochromeTrimmedString(item.artistName) else { continue }
+            let id = String(item.trackId)
+            if seenIds.contains(id) { continue }
+            seenIds.insert(id)
+            let durationSec: Double? = item.trackTimeMillis.flatMap { $0 > 0 ? $0 / 1000.0 : nil }
+            tracks.append(MonochromeCatalogTrack(
+                trackId: id,
+                title: name,
+                artists: [artistName],
+                primaryArtist: artistName,
+                album: monochromeTrimmedString(item.collectionName),
+                durationSec: durationSec
+            ))
+        }
+        if tracks.isEmpty {
+            for track in monochromeCatalogTracks(from: json) {
+                guard let id = track.trackId, seenIds.insert(id).inserted else { continue }
+                tracks.append(track)
+            }
+        }
+        return tracks
+    }
+
+    /// Resolves an Apple Music track ID for the Monochrome provider. It queries
+    /// Paxsenix first, then the iTunes Search API, and picks the best match by
+    /// title, artist and closest duration.
+    private static func monochromeResolveTrackId(
+        title: String,
+        artist: String,
+        durationSec: Double
+    ) async -> String? {
+        let query = [title, artist]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        guard !query.isEmpty else { return nil }
+
+        var paxsenixTracks: [MonochromeCatalogTrack] = []
+        if let url = makeURL(monochromePaxsenixSearchURL, query: [("q", query)]) {
+            if let res = try? await get(url, timeout: 5.5), res.ok, !res.text.isEmpty {
+                paxsenixTracks = monochromeSearchTracks(fromJSON: res.json).filter { $0.trackId != nil }
+            }
+        }
+        if let best = monochromeBestMatch(in: paxsenixTracks, title: title, artist: artist, durationSec: durationSec) {
+            return best.trackId
+        }
+
+        var itunesTracksResult: [MonochromeCatalogTrack] = []
+        if let url = makeURL(monochromeItunesSearchURL, query: [("term", query), ("entity", "song"), ("limit", "5")]) {
+            if let res = try? await get(url, timeout: 5.5), res.ok, !res.text.isEmpty {
+                itunesTracksResult = monochromeSearchTracks(fromJSON: res.json).filter { $0.trackId != nil }
+            }
+        }
+        if let best = monochromeBestMatch(in: itunesTracksResult, title: title, artist: artist, durationSec: durationSec) {
+            return best.trackId
+        }
+        return nil
+    }
+
+    /// Fetches raw Apple TTML by Apple Music track ID from Paxsenix.
+    private static func monochromePaxsenixLookup(trackId: String) async -> (xml: String?, sawOK: Bool) {
+        let cleanId = trackId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanId.isEmpty, cleanId.allSatisfy({ $0.isNumber }), let url = makeURL(monochromePaxsenixLyricsURL, query: [("id", cleanId)]) else {
+            return (nil, false)
+        }
+        guard let res = try? await get(url, timeout: 6), res.ok, !res.text.isEmpty else { return (nil, false) }
+        if let xml = extractMonochromeTtmlXml(res.text, res.json), isValidMonochromeTtml(xml) {
+            return (xml, true)
+        }
+        if let xml = LyricsParser.extractTtmlXml(res.text, res.json), isValidMonochromeTtml(xml) {
+            return (xml, true)
+        }
+        return (nil, true)
     }
 
     /// Resolves a manual or automatic Monochrome query through LyricsPlus song search.
@@ -788,17 +905,35 @@ enum OnlineLyricsAPI {
         return []
     }
 
-    /// Fetches raw Apple TTML from LyricsPlus with separate title and artist parameters.
+    /// Fetches raw Apple TTML for one track. It resolves the Apple Music track ID
+    /// and tries Paxsenix first, then LyricsPlus with Monochrome Origin headers.
     /// It tries the primary query first, then numeral and full-artist fallbacks.
     private static func monochromeLookup(
         pairs: [LyricsQueryNormalizer.TrackQuery],
         album: String?,
-        durationSec: Double
-    ) async -> (xml: String?, query: LyricsQueryNormalizer.TrackQuery?, sawOK: Bool) {
-        guard !pairs.isEmpty else { return (nil, nil, false) }
+        durationSec: Double,
+        preferredTrackId: String? = nil
+    ) async -> (xml: String?, query: LyricsQueryNormalizer.TrackQuery?, trackId: String?, sawOK: Bool) {
+        guard !pairs.isEmpty else { return (nil, nil, nil, false) }
         var sawOK = false
-        for base in monochromeTTMLBaseURLs {
-            for pair in pairs {
+        let preferred = preferredTrackId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let validPreferredId = !preferred.isEmpty && preferred.allSatisfy({ $0.isNumber }) ? preferred : nil
+
+        for pair in pairs {
+            let trackId = validPreferredId ?? await monochromeResolveTrackId(
+                title: pair.title,
+                artist: pair.artist,
+                durationSec: durationSec
+            )
+            if let trackId {
+                let pax = await monochromePaxsenixLookup(trackId: trackId)
+                if pax.sawOK { sawOK = true }
+                if let xml = pax.xml {
+                    return (xml, pair, trackId, true)
+                }
+            }
+
+            for base in monochromeTTMLBaseURLs {
                 guard let url = monochromeLyricsURL(
                     base: base,
                     path: monochromeTTMLPath,
@@ -810,14 +945,14 @@ enum OnlineLyricsAPI {
                 guard let res = try? await get(url, timeout: 7, headers: monochromeRequestHeaders), res.ok, !res.text.isEmpty else { continue }
                 sawOK = true
                 if let xml = extractMonochromeTtmlXml(res.text, res.json), isValidMonochromeTtml(xml) {
-                    return (xml, pair, sawOK)
+                    return (xml, pair, trackId, sawOK)
                 }
                 if let payload = LyricsParser.parseMonochromeLyricsResponse(res.text, res.json), isValidMonochromeTtml(payload.ttml) {
-                    return (payload.ttml, pair, sawOK)
+                    return (payload.ttml, pair, trackId, sawOK)
                 }
             }
         }
-        return (nil, nil, sawOK)
+        return (nil, nil, nil, sawOK)
     }
 
     /// Fetches and caches raw Apple TTML on the Monochrome result card.
@@ -829,6 +964,7 @@ enum OnlineLyricsAPI {
         displayTitle: String? = nil,
         customQuery: String? = nil,
         isManualQuery: Bool,
+        appleTrackId: String? = nil,
         failureTracker: OnlineFailureTracker? = nil
     ) async -> [OnlineCandidate] {
         let rawQuery = customQuery?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -858,7 +994,7 @@ enum OnlineLyricsAPI {
             failureTracker?.fail("Monochrome")
             return []
         }
-        let result = await monochromeLookup(pairs: pairs, album: lookupAlbum, durationSec: lookupDuration)
+        let result = await monochromeLookup(pairs: pairs, album: lookupAlbum, durationSec: lookupDuration, preferredTrackId: appleTrackId)
         guard let xml = result.xml, let matched = result.query else {
             if result.sawOK {
                 failureTracker?.succeed("Monochrome")
@@ -877,7 +1013,8 @@ enum OnlineLyricsAPI {
             displayTitle: shownTitle,
             targetDurationSec: durationSec,
             isManualQuery: isManualQuery,
-            inlineTtml: xml
+            inlineTtml: xml,
+            trackId: result.trackId
         )]
     }
 
@@ -893,7 +1030,7 @@ enum OnlineLyricsAPI {
         let pairs = LyricsQueryNormalizer.queryPairs(title: titleSource, artist: artistSource)
         let albumValue = candidate.album?.trimmingCharacters(in: .whitespacesAndNewlines)
         let durationValue = candidate.duration ?? trackDuration ?? 0
-        let result = await monochromeLookup(pairs: pairs, album: albumValue, durationSec: durationValue)
+        let result = await monochromeLookup(pairs: pairs, album: albumValue, durationSec: durationValue, preferredTrackId: candidate.platformId)
         return result.xml
     }
 

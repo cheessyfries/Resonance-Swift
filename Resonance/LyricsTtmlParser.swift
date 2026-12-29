@@ -15,6 +15,14 @@ extension LyricsParser {
 
     private static let nonLyricRoles: Set<String> = ["x-translation", "x-roman", "translation", "romanization"]
 
+    /// Reads an XML attribute by ttm-prefixed, local, or any-prefixed key so
+    /// ttm:agent and ttm:role resolve whatever XMLParser.shouldProcessNamespaces is set to.
+    static func xmlAttributeValue(_ attributeDict: [String: String], _ localName: String) -> String? {
+        attributeDict["ttm:\(localName)"]
+            ?? attributeDict[localName]
+            ?? attributeDict.first(where: { $0.key.lowercased().hasSuffix(":\(localName.lowercased())") })?.value
+    }
+
     private static func isNonLyricRole(_ node: TTMLNode) -> Bool {
         let role = (node.attr("role") ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return nonLyricRoles.contains(role)
@@ -484,7 +492,7 @@ extension LyricsParser {
                     }
                     let bgStart = bgBegin ?? bgWords.first?.startTime ?? bgInheritedBegin
                     let bgFinalEnd = bgEnd ?? bgWords.last?.endTime ?? pEndSec
-                    let bgAgent = normalizedAgent(bg.attr("agent") ?? bg.attr("ttm:agent") ?? p.attr("agent") ?? p.attr("ttm:agent"))
+                    let bgAgent = normalizedAgent(bg.attr("agent") ?? bg.attr("ttm:agent") ?? p.attr("agent") ?? p.attr("ttm:agent") ?? firstSpanAgent(in: lineChildren))
                     if let start = bgStart, start.isFinite, !bgText.isEmpty {
                         plainLines.append(bgText)
                         orderedLines.append(TTMLOrderedLine(

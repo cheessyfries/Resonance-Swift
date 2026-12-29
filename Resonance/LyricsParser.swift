@@ -101,6 +101,23 @@ final class TTMLXMLDelegate: NSObject, XMLParserDelegate {
             let localKey = lowerKey.split(separator: ":").last.map(String.init) ?? lowerKey
             if attrs[localKey] == nil { attrs[localKey] = v }
         }
+        // Read ttm:agent and ttm:role with every key format, so they resolve
+        // whatever XMLParser.shouldProcessNamespaces is set to. Agent IDs are
+        // trimmed and lowercased.
+        if let agent = LyricsParser.xmlAttributeValue(attributeDict, "agent") {
+            let normalized = agent.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !normalized.isEmpty {
+                attrs["ttm:agent"] = normalized
+                attrs["agent"] = normalized
+            }
+        }
+        if let role = LyricsParser.xmlAttributeValue(attributeDict, "role") {
+            let trimmed = role.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                attrs["ttm:role"] = trimmed
+                attrs["role"] = trimmed
+            }
+        }
         let node = TTMLNode(name: local, attrs: attrs, parent: stack.last)
         stack.last?.children.append(.node(node))
         stack.append(node)

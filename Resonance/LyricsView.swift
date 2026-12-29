@@ -67,6 +67,7 @@ struct FlowLayout: Layout {
 /// white; the row applies line-level opacity and scale.
 struct LyricWordView: View {
     let word: LyricWord
+    var isTrailing: Bool = false
 
     var body: some View {
         word.syllables.reduce(Text("")) { partial, syllable in
@@ -74,6 +75,7 @@ struct LyricWordView: View {
                 .foregroundStyle(Color.white)
         }
         .tracking(-0.2)
+        .multilineTextAlignment(isTrailing ? .trailing : .leading)
         .fixedSize(horizontal: true, vertical: false)
     }
 }
@@ -1063,8 +1065,8 @@ private struct SyncedLyricRow: View, Equatable {
             }
         }
         .frame(maxWidth: .infinity, alignment: isTrailing ? .trailing : .leading)
-        .padding(.leading, isTrailing ? 36 : 0)
-        .padding(.trailing, isMultiVocalist && !isTrailing ? 36 : 0)
+        .padding(.leading, isTrailing ? 40 : 0)
+        .padding(.trailing, isTrailing ? 0 : 40)
         .opacity(isLineActive ? (line.isBackgroundVocal ? 0.75 : 1.0) : 0.38)
         .scaleEffect(isLineActive ? 1.0 : 0.96, anchor: isTrailing ? .trailing : .leading)
         .contentShape(Rectangle())
@@ -1091,11 +1093,11 @@ private struct SyncedStaticLyricLine: View {
     }
 
     var body: some View {
-        Group {
+        VStack(alignment: isTrailing ? .trailing : .leading, spacing: 3) {
             if !wordGroups.isEmpty {
                 FlowLayout(spacing: 5, isTrailing: isTrailing) {
                     ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
-                        LyricWordView(word: word)
+                        LyricWordView(word: word, isTrailing: isTrailing)
                     }
                 }
                 .font(lineFont)
@@ -1110,6 +1112,7 @@ private struct SyncedStaticLyricLine: View {
                     .lineSpacing(3)
             }
         }
+        .frame(maxWidth: .infinity, alignment: isTrailing ? .trailing : .leading)
     }
 }
 
@@ -1132,14 +1135,17 @@ private struct SyncedActiveLyricLine: View {
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !player.isPlaying)) { timeline in
             let time = max(0, clock.time(at: timeline.date) + offsetSeconds)
-            FlowLayout(spacing: 5, isTrailing: isTrailing) {
-                ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
-                    SyncedKaraokeWordView(word: word, time: time)
+            VStack(alignment: isTrailing ? .trailing : .leading, spacing: 3) {
+                FlowLayout(spacing: 5, isTrailing: isTrailing) {
+                    ForEach(Array(wordGroups.enumerated()), id: \.offset) { _, word in
+                        SyncedKaraokeWordView(word: word, time: time, isTrailing: isTrailing)
+                    }
                 }
+                .font(lineFont)
+                .lineSpacing(3)
+                .multilineTextAlignment(isTrailing ? .trailing : .leading)
             }
-            .font(lineFont)
-            .lineSpacing(3)
-            .multilineTextAlignment(isTrailing ? .trailing : .leading)
+            .frame(maxWidth: .infinity, alignment: isTrailing ? .trailing : .leading)
         }
     }
 }
@@ -1149,12 +1155,14 @@ private struct SyncedActiveLyricLine: View {
 private struct SyncedKaraokeWordView: View {
     let word: LyricWord
     let time: Double
+    var isTrailing: Bool = false
 
     var body: some View {
         word.syllables.reduce(Text("")) { partial, syllable in
             partial + syllableText(syllable)
         }
         .tracking(-0.2)
+        .multilineTextAlignment(isTrailing ? .trailing : .leading)
         .fixedSize(horizontal: true, vertical: false)
     }
 

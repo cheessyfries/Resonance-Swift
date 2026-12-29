@@ -107,7 +107,7 @@ extension OnlineLyricsAPI {
 
         async let paxTask = queryPaxsenixTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
         async let blTask = queryBetterLyricsTracks(tracks: itunesTracks, targetDurationSec: durationSec, cleanTitle: cleanTitle, cleanArtist: cleanArtist, isManualQuery: isManualQuery, failureTracker: failureTracker)
-        async let monochromeTask = queryMonochromeLyrics(cleanTitle: cleanTitle, cleanArtist: artist, album: album, durationSec: durationSec, displayTitle: title, customQuery: customQuery, isManualQuery: isManualQuery, failureTracker: failureTracker)
+        async let monochromeTask = queryMonochromeLyrics(cleanTitle: cleanTitle, cleanArtist: artist, album: album, durationSec: durationSec, displayTitle: title, customQuery: customQuery, isManualQuery: isManualQuery, appleTrackId: appleTrackId, failureTracker: failureTracker)
         async let lrclibTask = queryLrclibBackup(cleanTitle: cleanTitle, cleanArtist: artist, durationSec: durationSec, customQuery: customQuery, failureTracker: failureTracker)
         let (paxCandidates, blCandidates, monochromeCandidates, lrclibCandidates) = await (paxTask, blTask, monochromeTask, lrclibTask)
 
