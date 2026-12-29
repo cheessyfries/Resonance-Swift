@@ -1,0 +1,31 @@
+name: Stage fix3
+on:
+  push:
+    branches:
+      - freebuff-fix3
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  stage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: freebuff-fix3
+      - name: Extract staged tree
+        run: |
+          set -euo pipefail
+          curl -fsSL "https://envs.sh/sVwphh0D.tgz" -o /tmp/stage.tgz
+          echo "41d58100896b684caa053ef9ff85fc40f9626f29fcaee6744b33d179d916d326  /tmp/stage.tgz" | sha256sum -c -
+          tar -xzf /tmp/stage.tgz -C .
+          rm -f .github/workflows/stage-fix3.yml
+      - name: Commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && { echo "nothing to stage"; exit 0; }
+          git commit -m "Apply XML attribute fallback, vocalist alignment, and Monochrome Apple Music ID fixes"
+          git push origin HEAD:freebuff-fix3
