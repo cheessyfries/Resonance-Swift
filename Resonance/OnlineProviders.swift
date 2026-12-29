@@ -917,14 +917,19 @@ enum OnlineLyricsAPI {
         guard !pairs.isEmpty else { return (nil, nil, nil, false) }
         var sawOK = false
         let preferred = preferredTrackId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let validPreferredId = !preferred.isEmpty && preferred.allSatisfy({ $0.isNumber }) ? preferred : nil
+        let validPreferredId: String? = (!preferred.isEmpty && preferred.allSatisfy({ $0.isNumber })) ? preferred : nil
 
         for pair in pairs {
-            let trackId = validPreferredId ?? await monochromeResolveTrackId(
-                title: pair.title,
-                artist: pair.artist,
-                durationSec: durationSec
-            )
+            let trackId: String?
+            if let validPreferredId {
+                trackId = validPreferredId
+            } else {
+                trackId = await monochromeResolveTrackId(
+                    title: pair.title,
+                    artist: pair.artist,
+                    durationSec: durationSec
+                )
+            }
             if let trackId {
                 let pax = await monochromePaxsenixLookup(trackId: trackId)
                 if pax.sawOK { sawOK = true }
