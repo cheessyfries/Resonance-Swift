@@ -1,5 +1,8 @@
 name: Stage fix3
 on:
+  push:
+    branches:
+      - freebuff-fix3
   workflow_dispatch:
 permissions:
   contents: write
