@@ -431,8 +431,8 @@ enum OnlineLyricsAPI {
         "https://triton.squid.wtf/search/"
     ]
     static let monochromeTTMLBaseURLs = [
-        "https://lyricsplus.binimum.org",
-        "https://lyricsplus.prjktla.my.id"
+        "https://lyricsplus.prjktla.my.id",
+        "https://lyricsplus.binimum.org"
     ]
     /// LyricsPlus v2 lyrics payload first (syllables + vocalist agents), then raw Apple TTML.
     static let monochromeLyricsPaths = [
@@ -444,6 +444,8 @@ enum OnlineLyricsAPI {
     static let monochromeItunesSearchURL = "https://itunes.apple.com/search"
     static let monochromeTTMLPath = "/v2/lyrics/get"
     static let monochromeTTMLSource = "apple,lyricsplus"
+    static let monochromeRawPath = "/v1/raw/get"
+    static let monochromeRawSource = "apple"
     static let monochromeBrowserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
     /// Monochrome Origin and Referer headers, so LyricsPlus returns the same TTML files as Monochrome.
     static let monochromeRequestHeaders = [
@@ -469,7 +471,7 @@ enum OnlineLyricsAPI {
         return "\(whole).\(fractionText)"
     }
 
-    static func monochromeLyricsURL(base: String, path: String = monochromeTTMLPath, title: String, artist: String, album: String?, durationSec: Double) -> URL? {
+    static func monochromeLyricsURL(base: String, path: String = monochromeTTMLPath, source: String = monochromeTTMLSource, title: String, artist: String, album: String?, durationSec: Double) -> URL? {
         let titleValue = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let artistValue = artist.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !titleValue.isEmpty || !artistValue.isEmpty else { return nil }
@@ -484,7 +486,7 @@ enum OnlineLyricsAPI {
         if durationSec.isFinite && durationSec > 0 {
             parts.append("duration=\(encodeMonochromeQueryValue(monochromeDurationValue(durationSec)))")
         }
-        parts.append("source=\(encodeMonochromeQueryValue(monochromeTTMLSource))")
+        parts.append("source=\(encodeMonochromeQueryValue(source))")
         return URL(string: "\(base)\(path)?\(parts.joined(separator: "&"))")
     }
 
@@ -905,11 +907,48 @@ enum OnlineLyricsAPI {
         return []
     }
 
+    /// True when TTML carries a vocalist agent on at least one paragraph or span.
+    private static func monochromeTtmlHasAgent(_ ttml: String) -> Bool {
+        regexGroups(#"<(?:p|span)\b[^>]*\b(?:[\w-]+:)?agent\s*="#, in: ttml, options: [.caseInsensitive]).first != nil
+    }
+
+    /// Picks the best LyricsPlus songlist result for a free-text search query.
+    private static func monochromeBestSonglistMatch(
+        in tracks: [MonochromeCatalogTrack],
+        query: String,
+        durationSec: Double
+    ) -> MonochromeCatalogTrack? {
+        guard !tracks.isEmpty else { return nil }
+        let queryTitle = LyricsQueryNormalizer.cleanTitle(query)
+        let variants = Set(LyricsQueryNormalizer.titleVariants(queryTitle).map { monochromeNormalized($0) })
+        let rawQuery = monochromeNormalized(query)
+        var matches = tracks.filter { track in
+            let cleanTitle = monochromeNormalized(LyricsText.cleanTrackTitle(track.title))
+            return variants.contains(cleanTitle) || cleanTitle == rawQuery
+        }
+        if matches.isEmpty, !queryTitle.isEmpty {
+            matches = tracks.filter { LyricsText.scoreTitleMatch($0.title, queryTitle) >= 80 }
+        }
+        guard !matches.isEmpty else { return tracks.first }
+        guard durationSec.isFinite, durationSec > 0 else { return matches.first }
+        var best = matches[0]
+        var bestDiff = monochromeDurationDiff(best.durationSec, durationSec)
+        for track in matches.dropFirst() {
+            let diff = monochromeDurationDiff(track.durationSec, durationSec)
+            if diff < bestDiff {
+                best = track
+                bestDiff = diff
+            }
+        }
+        return best
+    }
+
     /// Fetches Monochrome lyrics for one track. It tries LyricsPlus /v2/lyrics/get
     /// with Monochrome Origin headers first, so syllable timing and vocalist agents
-    /// stay intact. If that fails, it resolves the Apple Music track ID and tries
-    /// Paxsenix raw TTML. It tries the primary query first, then numeral and
-    /// full-artist fallbacks.
+    /// stay intact. When /v2 has no vocalist agent data, it tries /v1/raw/get for
+    /// the untouched Apple Music TTML. If that also fails, it resolves the Apple
+    /// Music track ID and tries Paxsenix raw TTML. It tries the primary query first,
+    /// then numeral and full-artist fallbacks.
     private static func monochromeLookup(
         pairs: [LyricsQueryNormalizer.TrackQuery],
         album: String?,
@@ -922,23 +961,59 @@ enum OnlineLyricsAPI {
         let validPreferredId: String? = (!preferred.isEmpty && preferred.allSatisfy({ $0.isNumber })) ? preferred : nil
 
         for pair in pairs {
+            var fallbackXml: String? = nil
             for base in monochromeTTMLBaseURLs {
-                guard let url = monochromeLyricsURL(
+                var needsRawFallback = false
+                if let url = monochromeLyricsURL(
                     base: base,
                     path: monochromeTTMLPath,
                     title: pair.title,
                     artist: pair.artist,
                     album: album,
                     durationSec: durationSec
-                ) else { continue }
-                guard let res = try? await get(url, timeout: 7, headers: monochromeRequestHeaders), res.ok, !res.text.isEmpty else { continue }
-                sawOK = true
-                if let payload = LyricsParser.parseMonochromeLyricsResponse(res.text, res.json), isValidMonochromeTtml(payload.ttml) {
-                    return (payload.ttml, pair, validPreferredId, sawOK)
+                ), let res = try? await get(url, timeout: 7, headers: monochromeRequestHeaders), res.ok, !res.text.isEmpty {
+                    sawOK = true
+                    if let payload = LyricsParser.parseMonochromeLyricsResponse(res.text, res.json), isValidMonochromeTtml(payload.ttml) {
+                        if payload.isRawTtml || monochromeTtmlHasAgent(payload.ttml) {
+                            return (payload.ttml, pair, validPreferredId, sawOK)
+                        }
+                        fallbackXml = payload.ttml
+                        needsRawFallback = true
+                    } else if let xml = extractMonochromeTtmlXml(res.text, res.json), isValidMonochromeTtml(xml) {
+                        if monochromeTtmlHasAgent(xml) {
+                            return (xml, pair, validPreferredId, sawOK)
+                        }
+                        fallbackXml = xml
+                        needsRawFallback = true
+                    }
                 }
-                if let xml = extractMonochromeTtmlXml(res.text, res.json), isValidMonochromeTtml(xml) {
-                    return (xml, pair, validPreferredId, sawOK)
+                if needsRawFallback,
+                   let rawURL = monochromeLyricsURL(
+                       base: base,
+                       path: monochromeRawPath,
+                       source: monochromeRawSource,
+                       title: pair.title,
+                       artist: pair.artist,
+                       album: album,
+                       durationSec: durationSec
+                   ),
+                   let rawRes = try? await get(rawURL, timeout: 7, headers: monochromeRequestHeaders), rawRes.ok, !rawRes.text.isEmpty {
+                    sawOK = true
+                    if let rawPayload = LyricsParser.parseMonochromeLyricsResponse(rawRes.text, rawRes.json), isValidMonochromeTtml(rawPayload.ttml) {
+                        if monochromeTtmlHasAgent(rawPayload.ttml) {
+                            return (rawPayload.ttml, pair, validPreferredId, sawOK)
+                        }
+                        fallbackXml = rawPayload.ttml
+                    } else if let rawXml = extractMonochromeTtmlXml(rawRes.text, rawRes.json), isValidMonochromeTtml(rawXml) {
+                        if monochromeTtmlHasAgent(rawXml) {
+                            return (rawXml, pair, validPreferredId, sawOK)
+                        }
+                        fallbackXml = rawXml
+                    }
                 }
+            }
+            if let fallbackXml {
+                return (fallbackXml, pair, validPreferredId, sawOK)
             }
 
             let trackId: String?
@@ -982,14 +1057,18 @@ enum OnlineLyricsAPI {
         var pairs: [LyricsQueryNormalizer.TrackQuery] = []
 
         if !rawQuery.isEmpty {
-            if let parsed = manualParsed {
-                pairs = LyricsQueryNormalizer.queryPairs(title: parsed.title, artist: parsed.artist)
-            } else if let catalog = await monochromeSonglistResults(query: rawQuery).first {
+            let songlist = await monochromeSonglistResults(query: rawQuery)
+            let catalog: MonochromeCatalogTrack? = manualParsed.map {
+                monochromeBestMatch(in: songlist, title: $0.title, artist: $0.artist, durationSec: lookupDuration)
+            } ?? monochromeBestSonglistMatch(in: songlist, query: rawQuery, durationSec: lookupDuration)
+            if let catalog {
                 pairs = LyricsQueryNormalizer.queryPairs(title: catalog.title, artist: catalog.primaryArtist)
                 if let catalogAlbum = catalog.album, !catalogAlbum.isEmpty { lookupAlbum = catalogAlbum }
                 if let catalogDuration = catalog.durationSec, catalogDuration.isFinite, catalogDuration > 0 {
                     lookupDuration = catalogDuration
                 }
+            } else if let parsed = manualParsed {
+                pairs = LyricsQueryNormalizer.queryPairs(title: parsed.title, artist: parsed.artist)
             } else {
                 pairs = LyricsQueryNormalizer.queryPairs(title: rawQuery, artist: cleanArtist)
             }
