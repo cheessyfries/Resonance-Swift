@@ -1,4 +1,4 @@
-# retry
+# retry2
 name: Stage fix4
 on:
   push:
@@ -29,8 +29,9 @@ jobs:
       - name: Verify parser and JSON mapping
         run: |
           set -euo pipefail
-          curl -fsSL https://envs.sh/IPd1FlVL.swift -o /tmp/verify4_main.swift
-          swiftc -O Resonance/Models.swift Resonance/OnlineModels.swift Resonance/LyricsParser.swift Resonance/LyricsTtmlParser.swift Resonance/LyricsBuilders.swift Resonance/OnlineProviders.swift /tmp/verify4_main.swift -o /tmp/verify4_bin
+          mkdir -p /tmp/verify4
+          curl -fsSL https://envs.sh/IPd1FlVL.swift -o /tmp/verify4/main.swift
+          swiftc -O Resonance/Models.swift Resonance/OnlineModels.swift Resonance/LyricsParser.swift Resonance/LyricsTtmlParser.swift Resonance/LyricsBuilders.swift Resonance/OnlineProviders.swift /tmp/verify4/main.swift -o /tmp/verify4_bin
           /tmp/verify4_bin /tmp/sicko.json /tmp/airplanes.json /tmp/fad.json
       - name: Remove stage workflow and push changed files
         if: success()
