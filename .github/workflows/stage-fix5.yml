@@ -19,8 +19,9 @@ jobs:
       - name: Verify provider and parser
         run: |
           set -euo pipefail
-          curl -fsSL https://envs.sh/agCPeSeQ.swift -o /tmp/verify5_main.swift
-          swiftc -O Resonance/Models.swift Resonance/OnlineModels.swift Resonance/LyricsParser.swift Resonance/LyricsTtmlParser.swift Resonance/LyricsBuilders.swift Resonance/OnlineProviders.swift /tmp/verify5_main.swift -o /tmp/verify5_bin
+          mkdir -p /tmp/verify5
+          curl -fsSL https://envs.sh/agCPeSeQ.swift -o /tmp/verify5/main.swift
+          swiftc -O Resonance/Models.swift Resonance/OnlineModels.swift Resonance/LyricsParser.swift Resonance/LyricsTtmlParser.swift Resonance/LyricsBuilders.swift Resonance/OnlineProviders.swift /tmp/verify5/main.swift -o /tmp/verify5_bin
           /tmp/verify5_bin
       - name: Remove stage workflow and push changed files
         if: success()
