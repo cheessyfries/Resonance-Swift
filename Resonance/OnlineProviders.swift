@@ -431,8 +431,8 @@ enum OnlineLyricsAPI {
         "https://triton.squid.wtf/search/"
     ]
     static let monochromeTTMLBaseURLs = [
-        "https://lyricsplus.prjktla.my.id",
-        "https://lyricsplus.binimum.org"
+        "https://lyricsplus.binimum.org",
+        "https://lyricsplus.atomix.one"
     ]
     /// LyricsPlus v2 lyrics payload first (syllables + vocalist agents), then raw Apple TTML.
     static let monochromeLyricsPaths = [
@@ -471,7 +471,7 @@ enum OnlineLyricsAPI {
         return "\(whole).\(fractionText)"
     }
 
-    static func monochromeLyricsURL(base: String, path: String = monochromeTTMLPath, source: String = monochromeTTMLSource, title: String, artist: String, album: String?, durationSec: Double) -> URL? {
+    static func monochromeLyricsURL(base: String, path: String = monochromeTTMLPath, source: String = monochromeTTMLSource, includeDuration: Bool = true, title: String, artist: String, album: String?, durationSec: Double) -> URL? {
         let titleValue = title.trimmingCharacters(in: .whitespacesAndNewlines)
         let artistValue = artist.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !titleValue.isEmpty || !artistValue.isEmpty else { return nil }
@@ -483,7 +483,7 @@ enum OnlineLyricsAPI {
         if !albumValue.isEmpty {
             parts.append("album=\(encodeMonochromeQueryValue(albumValue))")
         }
-        if durationSec.isFinite && durationSec > 0 {
+        if includeDuration && durationSec.isFinite && durationSec > 0 {
             parts.append("duration=\(encodeMonochromeQueryValue(monochromeDurationValue(durationSec)))")
         }
         parts.append("source=\(encodeMonochromeQueryValue(source))")
@@ -964,14 +964,18 @@ enum OnlineLyricsAPI {
             var fallbackXml: String? = nil
             for base in monochromeTTMLBaseURLs {
                 var needsRawFallback = false
-                if let url = monochromeLyricsURL(
-                    base: base,
-                    path: monochromeTTMLPath,
-                    title: pair.title,
-                    artist: pair.artist,
-                    album: album,
-                    durationSec: durationSec
-                ), let res = try? await get(url, timeout: 7, headers: monochromeRequestHeaders), res.ok, !res.text.isEmpty {
+                // The primary /v2 request leaves out duration, so small local file
+                // length differences still match. Retry with duration only if empty.
+                for includeDuration in [false, true] {
+                    guard let url = monochromeLyricsURL(
+                        base: base,
+                        path: monochromeTTMLPath,
+                        includeDuration: includeDuration,
+                        title: pair.title,
+                        artist: pair.artist,
+                        album: album,
+                        durationSec: durationSec
+                    ), let res = try? await get(url, timeout: 7, headers: monochromeRequestHeaders), res.ok, !res.text.isEmpty else { continue }
                     sawOK = true
                     if let payload = LyricsParser.parseMonochromeLyricsResponse(res.text, res.json), isValidMonochromeTtml(payload.ttml) {
                         if payload.isRawTtml || monochromeTtmlHasAgent(payload.ttml) {
@@ -979,12 +983,15 @@ enum OnlineLyricsAPI {
                         }
                         fallbackXml = payload.ttml
                         needsRawFallback = true
-                    } else if let xml = extractMonochromeTtmlXml(res.text, res.json), isValidMonochromeTtml(xml) {
+                        break
+                    }
+                    if let xml = extractMonochromeTtmlXml(res.text, res.json), isValidMonochromeTtml(xml) {
                         if monochromeTtmlHasAgent(xml) {
                             return (xml, pair, validPreferredId, sawOK)
                         }
                         fallbackXml = xml
                         needsRawFallback = true
+                        break
                     }
                 }
                 if needsRawFallback,
