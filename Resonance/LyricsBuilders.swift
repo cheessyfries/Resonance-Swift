@@ -363,24 +363,77 @@ extension LyricsParser {
         let rawLines = obj["lyrics"] as? [[String: Any]] ?? []
         guard !rawLines.isEmpty else { return nil }
 
+        func monoString(_ value: Any?) -> String? {
+            guard let s = value as? String else { return nil }
+            let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        func monoAgent(_ value: Any?) -> String? {
+            monoString(value)?.lowercased()
+        }
+        func monoBool(_ value: Any?) -> Bool {
+            if let b = value as? Bool { return b }
+            if let n = value as? NSNumber { return n.boolValue }
+            if let s = value as? String {
+                let lower = s.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                return lower == "true" || lower == "1" || lower == "yes"
+            }
+            return false
+        }
+        func monoBackgroundRole(_ value: Any?) -> Bool {
+            guard let lower = monoString(value)?.lowercased() else { return false }
+            return lower == "x-bg" || lower == "bg"
+        }
+
+        // metadata.agents lists vocalist and group agents, for example
+        // "v1000": {"type": "group"}. Declare them so the TTML parser ignores
+        // group agents when it counts vocalists.
+        let metadataAgents = metadata["agents"] as? [String: Any] ?? [:]
+        var agentDeclarations: [String] = []
+        for (key, value) in metadataAgents {
+            let info = value as? [String: Any] ?? [:]
+            let id = monoAgent(info["id"] ?? info["alias"] ?? key) ?? key.lowercased()
+            let type = (monoString(info["type"]) ?? "person").lowercased()
+            agentDeclarations.append("<ttm:agent xml:id=\"\(escapeXml(id))\" type=\"\(escapeXml(type))\"/>")
+        }
+        agentDeclarations.sort()
+
+        // Live /v2/lyrics/get values are milliseconds. TTML clock times are
+        // mm:ss.mmm, so millisecond values convert directly to seconds there.
         struct MonoToken {
-            var time: Double
-            var end: Double?
+            var timeMs: Double
+            var endMs: Double?
             var text: String
+            var isBackground: Bool
         }
         struct MonoLine {
-            var time: Double
-            var end: Double?
+            var timeMs: Double
+            var endMs: Double?
             var text: String
             var tokens: [MonoToken]
+            var agent: String?
+            var isBackground: Bool
         }
 
         var lines: [MonoLine] = []
         for raw in rawLines {
             guard let time = monochromeNumber(raw["time"]), time.isFinite else { continue }
+            let element = raw["element"] as? [String: Any] ?? [:]
             let duration = monochromeNumber(raw["duration"])
             let end: Double? = (duration != nil && (duration ?? 0) > 0) ? time + (duration ?? 0) : nil
             let text = (raw["text"] as? String) ?? ""
+            let agent = monoAgent(raw["agent"])
+                ?? monoAgent(raw["singer"])
+                ?? monoAgent(element["agent"])
+                ?? monoAgent(element["singer"])
+            let lineBackground = monoBool(raw["isBackground"])
+                || monoBool(raw["background"])
+                || monoBool(element["isBackground"])
+                || monoBool(element["background"])
+                || monoBackgroundRole(raw["role"])
+                || monoBackgroundRole(raw["ttm:role"])
+                || monoBackgroundRole(element["role"])
+                || monoBackgroundRole(element["ttm:role"])
             let rawSyllabus = (raw["syllabus"] as? [[String: Any]]) ?? (raw["syllables"] as? [[String: Any]]) ?? []
             var tokens: [MonoToken] = []
             for rawToken in rawSyllabus {
@@ -389,57 +442,130 @@ extension LyricsParser {
                 let tokenTime = monochromeNumber(rawToken["time"]) ?? time
                 let tokenDuration = monochromeNumber(rawToken["duration"])
                 let tokenEnd: Double? = (tokenDuration != nil && (tokenDuration ?? 0) > 0) ? tokenTime + (tokenDuration ?? 0) : nil
-                tokens.append(MonoToken(time: max(0, tokenTime), end: tokenEnd, text: tokenText))
+                let tokenBackground = monoBool(rawToken["isBackground"])
+                    || monoBool(rawToken["background"])
+                    || monoBackgroundRole(rawToken["role"])
+                    || monoBackgroundRole(rawToken["ttm:role"])
+                tokens.append(MonoToken(
+                    timeMs: max(0, tokenTime),
+                    endMs: tokenEnd,
+                    text: tokenText,
+                    isBackground: tokenBackground
+                ))
             }
-            lines.append(MonoLine(time: max(0, time), end: end, text: text, tokens: tokens))
+            lines.append(MonoLine(
+                timeMs: max(0, time),
+                endMs: end,
+                text: text,
+                tokens: tokens,
+                agent: agent,
+                isBackground: lineBackground
+            ))
         }
         guard !lines.isEmpty else { return nil }
-        lines.sort { $0.time < $1.time }
+        lines.sort { $0.timeMs < $1.timeMs }
+
+        func spanRun(_ run: [MonoToken], fallbackEndMs: Double) -> String {
+            var spans: [String] = []
+            for (j, token) in run.enumerated() {
+                // Keep the token text exactly as sent, including its trailing space.
+                // The TTML parser checks hasSuffix(" ") before trimming display text.
+                let nextTokenTime: Double? = j + 1 < run.count ? run[j + 1].timeMs : nil
+                let tokenEnd: Double
+                if let e = token.endMs, e.isFinite, e > token.timeMs {
+                    tokenEnd = e
+                } else if let n = nextTokenTime, n > token.timeMs {
+                    tokenEnd = n
+                } else {
+                    tokenEnd = fallbackEndMs
+                }
+                spans.append("<span begin=\"\(formatTtmlClockMs(token.timeMs))\" end=\"\(formatTtmlClockMs(max(token.timeMs, tokenEnd)))\">\(escapeXml(token.text))</span>")
+            }
+            return spans.joined()
+        }
+
+        func attributePair(_ name: String, _ value: String) -> String {
+            " \(name)=\"\(escapeXml(value))\""
+        }
 
         var pNodes: [String] = []
         var sawWordSpans = false
         for (i, line) in lines.enumerated() {
-            let nextLineTime: Double? = i + 1 < lines.count ? lines[i + 1].time : nil
+            let nextLineTime: Double? = i + 1 < lines.count ? lines[i + 1].timeMs : nil
             let lineEnd: Double
-            if let e = line.end, e.isFinite, e > line.time {
+            if let e = line.endMs, e.isFinite, e > line.timeMs {
                 lineEnd = e
-            } else if let n = nextLineTime, n > line.time {
+            } else if let n = nextLineTime, n > line.timeMs {
                 lineEnd = n
             } else {
-                lineEnd = line.time + 3000
+                lineEnd = line.timeMs + 3000
             }
-            let beginAttr = formatTtmlClockMs(line.time)
-            let endAttr = formatTtmlClockMs(max(line.time, lineEnd))
-
-            var spans: [String] = []
-            for (j, token) in line.tokens.enumerated() {
-                // Keep the token text exactly as sent, including its trailing space.
-                // The TTML parser checks hasSuffix(" ") before trimming display text.
-                let nextTokenTime: Double? = j + 1 < line.tokens.count ? line.tokens[j + 1].time : nil
-                let tokenEnd: Double
-                if let e = token.end, e.isFinite, e > token.time {
-                    tokenEnd = e
-                } else if let n = nextTokenTime, n > token.time {
-                    tokenEnd = n
-                } else {
-                    tokenEnd = lineEnd
-                }
-                let span = "<span begin=\"\(formatTtmlClockMs(token.time))\" end=\"\(formatTtmlClockMs(max(token.time, tokenEnd)))\">\(escapeXml(token.text))</span>"
-                spans.append(span)
+            let beginAttr = formatTtmlClockMs(line.timeMs)
+            let endAttr = formatTtmlClockMs(max(line.timeMs, lineEnd))
+            var attrs = ""
+            if let agent = line.agent {
+                attrs += attributePair("ttm:agent", agent)
             }
 
-            if !spans.isEmpty {
+            let allTokensBackground = !line.tokens.isEmpty && line.tokens.allSatisfy { $0.isBackground || line.isBackground }
+            if allTokensBackground {
+                attrs += attributePair("ttm:role", "x-bg")
                 sawWordSpans = true
-                pNodes.append("<p begin=\"\(beginAttr)\" end=\"\(endAttr)\">\(spans.joined())</p>")
+                pNodes.append("<p begin=\"\(beginAttr)\" end=\"\(endAttr)\"\(attrs)>\(spanRun(line.tokens, fallbackEndMs: lineEnd))</p>")
+                continue
+            }
+
+            if !line.tokens.isEmpty {
+                let tokens = line.tokens
+                var mainSpans: [String] = []
+                var nestedBackgroundSpans: [String] = []
+                var index = 0
+                while index < tokens.count {
+                    let isBg = tokens[index].isBackground
+                    let runStart = tokens[index].timeMs
+                    var run: [MonoToken] = []
+                    while index < tokens.count && tokens[index].isBackground == isBg {
+                        run.append(tokens[index])
+                        index += 1
+                    }
+                    let runLast = run[run.count - 1]
+                    let runEnd: Double
+                    if let e = runLast.endMs, e.isFinite, e > runLast.timeMs {
+                        runEnd = e
+                    } else if index < tokens.count, tokens[index].timeMs > runLast.timeMs {
+                        runEnd = tokens[index].timeMs
+                    } else {
+                        runEnd = lineEnd
+                    }
+                    if isBg {
+                        let begin = formatTtmlClockMs(max(0, runStart))
+                        let end = formatTtmlClockMs(max(runStart, runEnd))
+                        nestedBackgroundSpans.append("<span ttm:role=\"x-bg\" begin=\"\(begin)\" end=\"\(end)\">\(spanRun(run, fallbackEndMs: lineEnd))</span>")
+                    } else {
+                        mainSpans.append(spanRun(run, fallbackEndMs: lineEnd))
+                    }
+                }
+                let joined = mainSpans.joined() + nestedBackgroundSpans.joined()
+                if !joined.isEmpty {
+                    sawWordSpans = true
+                    if line.isBackground {
+                        attrs += attributePair("ttm:role", "x-bg")
+                    }
+                    pNodes.append("<p begin=\"\(beginAttr)\" end=\"\(endAttr)\"\(attrs)>\(joined)</p>")
+                }
             } else {
                 let plainText = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 let displayText = plainText.isEmpty ? "♪" : plainText
-                pNodes.append("<p begin=\"\(beginAttr)\" end=\"\(endAttr)\">\(escapeXml(displayText))</p>")
+                if line.isBackground {
+                    attrs += attributePair("ttm:role", "x-bg")
+                }
+                pNodes.append("<p begin=\"\(beginAttr)\" end=\"\(endAttr)\"\(attrs)>\(escapeXml(displayText))</p>")
             }
         }
         guard !pNodes.isEmpty else { return nil }
 
-        let ttml = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" itunes:timing=\"Word\"><body><div>\(pNodes.joined())</div></body></tt>"
+        let head = agentDeclarations.isEmpty ? "" : "<head><metadata>\(agentDeclarations.joined())</metadata></head>"
+        let ttml = "<tt xmlns=\"http://www.w3.org/ns/ttml\" xmlns:itunes=\"http://music.apple.com/lyric-ttml-internal\" xmlns:ttm=\"http://www.w3.org/ns/ttml#metadata\" itunes:timing=\"Word\">\(head)<body><div>\(pNodes.joined())</div></body></tt>"
         let totalDurationRaw = metadata["totalDuration"] as? String
         let durationSec = parseMonochromeDuration(totalDurationRaw ?? "")
         return MonochromeLyricsPayload(

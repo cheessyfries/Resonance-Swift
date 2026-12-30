@@ -434,15 +434,15 @@ enum OnlineLyricsAPI {
         "https://lyricsplus.binimum.org",
         "https://lyricsplus.prjktla.my.id"
     ]
-    /// Raw Apple TTML first, then the v2 lyrics payload as a fallback.
+    /// LyricsPlus v2 lyrics payload first (syllables + vocalist agents), then raw Apple TTML.
     static let monochromeLyricsPaths = [
-        "/v1/ttml/get",
-        "/v2/lyrics/get"
+        "/v2/lyrics/get",
+        "/v1/ttml/get"
     ]
     static let monochromePaxsenixSearchURL = "https://lyrics.paxsenix.org/apple-music/search"
     static let monochromePaxsenixLyricsURL = "https://lyrics.paxsenix.org/apple-music/lyrics"
     static let monochromeItunesSearchURL = "https://itunes.apple.com/search"
-    static let monochromeTTMLPath = "/v1/ttml/get"
+    static let monochromeTTMLPath = "/v2/lyrics/get"
     static let monochromeTTMLSource = "apple,lyricsplus"
     static let monochromeBrowserUserAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15"
     /// Monochrome Origin and Referer headers, so LyricsPlus returns the same TTML files as Monochrome.
@@ -905,9 +905,11 @@ enum OnlineLyricsAPI {
         return []
     }
 
-    /// Fetches raw Apple TTML for one track. It resolves the Apple Music track ID
-    /// and tries Paxsenix first, then LyricsPlus with Monochrome Origin headers.
-    /// It tries the primary query first, then numeral and full-artist fallbacks.
+    /// Fetches Monochrome lyrics for one track. It tries LyricsPlus /v2/lyrics/get
+    /// with Monochrome Origin headers first, so syllable timing and vocalist agents
+    /// stay intact. If that fails, it resolves the Apple Music track ID and tries
+    /// Paxsenix raw TTML. It tries the primary query first, then numeral and
+    /// full-artist fallbacks.
     private static func monochromeLookup(
         pairs: [LyricsQueryNormalizer.TrackQuery],
         album: String?,
@@ -920,6 +922,25 @@ enum OnlineLyricsAPI {
         let validPreferredId: String? = (!preferred.isEmpty && preferred.allSatisfy({ $0.isNumber })) ? preferred : nil
 
         for pair in pairs {
+            for base in monochromeTTMLBaseURLs {
+                guard let url = monochromeLyricsURL(
+                    base: base,
+                    path: monochromeTTMLPath,
+                    title: pair.title,
+                    artist: pair.artist,
+                    album: album,
+                    durationSec: durationSec
+                ) else { continue }
+                guard let res = try? await get(url, timeout: 7, headers: monochromeRequestHeaders), res.ok, !res.text.isEmpty else { continue }
+                sawOK = true
+                if let payload = LyricsParser.parseMonochromeLyricsResponse(res.text, res.json), isValidMonochromeTtml(payload.ttml) {
+                    return (payload.ttml, pair, validPreferredId, sawOK)
+                }
+                if let xml = extractMonochromeTtmlXml(res.text, res.json), isValidMonochromeTtml(xml) {
+                    return (xml, pair, validPreferredId, sawOK)
+                }
+            }
+
             let trackId: String?
             if let validPreferredId {
                 trackId = validPreferredId
@@ -935,25 +956,6 @@ enum OnlineLyricsAPI {
                 if pax.sawOK { sawOK = true }
                 if let xml = pax.xml {
                     return (xml, pair, trackId, true)
-                }
-            }
-
-            for base in monochromeTTMLBaseURLs {
-                guard let url = monochromeLyricsURL(
-                    base: base,
-                    path: monochromeTTMLPath,
-                    title: pair.title,
-                    artist: pair.artist,
-                    album: album,
-                    durationSec: durationSec
-                ) else { continue }
-                guard let res = try? await get(url, timeout: 7, headers: monochromeRequestHeaders), res.ok, !res.text.isEmpty else { continue }
-                sawOK = true
-                if let xml = extractMonochromeTtmlXml(res.text, res.json), isValidMonochromeTtml(xml) {
-                    return (xml, pair, trackId, sawOK)
-                }
-                if let payload = LyricsParser.parseMonochromeLyricsResponse(res.text, res.json), isValidMonochromeTtml(payload.ttml) {
-                    return (payload.ttml, pair, trackId, sawOK)
                 }
             }
         }
